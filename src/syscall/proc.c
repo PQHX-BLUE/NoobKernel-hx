@@ -981,22 +981,64 @@ int64_t sys_brk(void)
 	uintptr_t old_brk = p->brk;
 
 	if (new_brk > old_brk) {
+		uintptr_t va_start = PAGE_ALIGN_UP(old_brk);
 		uintptr_t va_end = PAGE_ALIGN_UP(new_brk);
-		for (uintptr_t va = PAGE_ALIGN_UP(old_brk); va < va_end;
-		     va += PAGE_SIZE) {
-		void *page = kzalloc_page();
-			if (!page)
+
+		if (va_end > USER_TOP)
+			return old_brk;
+
+		/* Locate the existing heap VMA (anon, writable). */
+		struct vma *heap = NULL;
+		if (old_brk > 0) {
+			heap = vma_find(p, old_brk - 1);
+			if (heap && (heap->type != VMA_ANON ||
+				    (heap->perm & (PTE_R | PTE_W)) !=
+					(PTE_R | PTE_W)))
+				heap = NULL;
+		}
+
+		if (!heap) {
+			/* First grow: create a lazy heap VMA. */
+			heap = vma_create(va_start, va_end - va_start,
+					  PTE_R | PTE_W | PTE_U, VMA_ANON);
+			if (!heap)
 				return old_brk;
-			if (mappages(p->pagetable, va, (uintptr_t)page, 1,
-				     PTE_R | PTE_W | PTE_U | PTE_V | PTE_M)) {
-				kfree_page(page);
+			if (vma_insert(p, heap) < 0) {
+				kfree(heap);
 				return old_brk;
+			}
+		} else {
+			/* Extend the heap VMA, checking for overlap. */
+			uintptr_t new_heap_end = va_end;
+			if (new_heap_end > heap->start + heap->length) {
+				struct vma *v;
+				list_for_each_entry(v, &p->vma, list)
+				{
+					if (v->start > heap->start &&
+					    new_heap_end > v->start)
+						return old_brk;
+				}
+				heap->length = new_heap_end - heap->start;
 			}
 		}
 	} else if (new_brk < old_brk) {
 		uintptr_t va_start = PAGE_ALIGN_UP(new_brk);
-		size_t npages = (PAGE_ALIGN_UP(old_brk) - va_start) / PAGE_SIZE;
-		unmappages(p->pagetable, va_start, npages);
+		uintptr_t va_end = PAGE_ALIGN_UP(old_brk);
+		if (va_start < va_end)
+			unmappages(p->pagetable, va_start,
+				   (va_end - va_start) / PAGE_SIZE);
+
+		/* Shrink the heap VMA. */
+		if (old_brk > 0) {
+			struct vma *heap = vma_find(p, old_brk - 1);
+			if (heap && heap->type == VMA_ANON) {
+				uintptr_t keep_end = PAGE_ALIGN_UP(new_brk);
+				if (keep_end <= heap->start)
+					vma_destroy(heap);
+				else if (keep_end < heap->start + heap->length)
+					heap->length = keep_end - heap->start;
+			}
+		}
 	}
 
 	p->brk = new_brk;
