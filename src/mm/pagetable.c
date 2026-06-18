@@ -117,10 +117,14 @@ int unmappages(pagetable_t pagetable, uintptr_t vm, size_t npages)
 	for (uintptr_t a = start; a < end; a += PAGE_SIZE) {
 		if ((pte = va2pte(pagetable, a, false)) == NULL)
 			continue;
-		if(*pte & PTE_M){
-			kfree_page((void *)PTE2PA(*pte));
+		if (*pte & PTE_M) {
+			void *page = (void *)PTE2PA(*pte);
+			struct page *pg = addr2page(page);
+			int refs = pg ? page_ref_dec(pg) : 0;
+			if (refs == 0)
+				kfree_page(page);
 			*pte = 0;
-		}else{
+		} else {
 			debugf("trying unmap not mapped page");
 		}
 	}

@@ -13,10 +13,23 @@ struct page {
 	void *private;
 };
 
+static inline void page_ref_inc(struct page *p)
+{
+	__atomic_fetch_add(&p->refs, 1, __ATOMIC_RELAXED);
+}
+
+static inline int page_ref_dec(struct page *p)
+{
+	return __atomic_fetch_sub(&p->refs, 1, __ATOMIC_RELAXED) - 1;
+}
+
+static inline int page_ref_count(struct page *p)
+{
+	return __atomic_load_n(&p->refs, __ATOMIC_RELAXED);
+}
+
 int pm_init();
 void print_pm_layout();
 struct page *addr2page(void *addr);
 void *page2addr(struct page *page);
-void *page_alloc(u8 flags);
-int page_free(void *ptr);
 size_t get_free_pages_num();

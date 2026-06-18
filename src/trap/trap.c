@@ -13,6 +13,8 @@
 #include <mm/vm.h>
 #include <syscall/syscall.h>
 
+void *watched_tf_pa;
+
 /* forward: from mm/pagetable.c — avoid double-include of PTE macros */
 extern pte_t *va2pte(pagetable_t pagetable, uintptr_t va, bool alloc);
 

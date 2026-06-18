@@ -218,11 +218,19 @@ void *buddy_alloc(size_t size)
 		return NULL;
 	}
 	buddy_log("allocating size: %zu", size);
+	void *addr;
 	if (spinlock_holding(&lock))
-		return buddy_alloc_nolock(size);
-	spinlock_acquire(&lock);
-	void *addr = buddy_alloc_nolock(size);
-	spinlock_release(&lock);
+		addr = buddy_alloc_nolock(size);
+	else {
+		spinlock_acquire(&lock);
+		addr = buddy_alloc_nolock(size);
+		spinlock_release(&lock);
+	}
+	if (addr) {
+		struct page *pg = addr2page(addr);
+		if (pg)
+			pg->refs = 1;
+	}
 	return addr;
 }
 
@@ -240,6 +248,16 @@ void buddy_free(void *addr)
 	buddy_free_pages += (1 << page->order);
 	list_add(&block->list, &buddy_free_list[page->order]);
 	spinlock_release(&lock);
+}
+
+void *buddy_alloc_page(void)
+{
+	return buddy_alloc(PAGE_SIZE);
+}
+
+void buddy_free_page(void *addr)
+{
+	buddy_free(addr);
 }
 
 void buddy_print_free_list(u8 order)
