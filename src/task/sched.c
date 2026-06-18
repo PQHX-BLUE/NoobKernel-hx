@@ -42,6 +42,7 @@ struct proc *dequeue_proc(int hartid)
 
 void sched_yield()
 {
+	thiscpu()->need_resched = false;
 	struct cpu *c = thiscpu();
 	struct proc *p = c->proc;
 	if (p) {
