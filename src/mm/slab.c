@@ -45,29 +45,6 @@ static void slab_init(struct kmem_cache *kmem, void *blob)
 {
 	for (uintptr_t p = 0; p < SLAB_BLOB_SIZE; p += PAGE_SIZE) {
 		struct page *page = addr2page((void *)(p + (uintptr_t)blob));
-
-		/* Page still in buddy free list? (private = mem_block*) */
-		if ((page->flags & PM_BUDDY) && page->private != NULL)
-			panic("slab_init: page %p still in buddy free list!",
-			      (void *)(p + (uintptr_t)blob));
-
-		/*
-		 * Internal pages of a legitimate merged buddy block
-		 * have order = BUDDY_MAX_ORDER+1 (invalidated during
-		 * merge).  Any other order means the page was
-		 * independently allocated and NOT a legitimate
-		 * part of this blob — definitive double-allocation.
-		 * Only check pages after the first (p > 0).
-		 */
-		if (p > 0 && (page->flags & PM_BUDDY) &&
-		    page->private == NULL &&
-		    page->order != BUDDY_MAX_ORDER + 1)
-			panic("slab_init: DOUBLE-ALLOC page %p "
-			      "inside blob %p! order=%u flags=0x%x",
-			      (void *)(p + (uintptr_t)blob), blob,
-			      page->order, page->flags);
-
-		page->flags &= ~PM_BUDDY;
 		page->flags |= PM_SLAB;
 	}
 	struct slab *s = blob;
@@ -96,15 +73,14 @@ static void slab_destroy(struct slab *s)
 	void *blob = s;
 	for (uintptr_t p = 0; p < SLAB_BLOB_SIZE; p += PAGE_SIZE) {
 		struct page *page = addr2page((void *)((uintptr_t)blob + p));
-		if (page) {
+		if (page)
 			page->flags &= ~PM_SLAB;
-			page->flags |= PM_BUDDY; /* return to buddy */
-		} else {
+		else
 			panic("invalid addr in slab_destroy: %p", blob);
-		}
 	}
 
 	s->magic = 0;
+	list_del(&s->list);
 	buddy_free(blob);
 }
 
@@ -257,36 +233,17 @@ void *kmem_cache_alloc(struct kmem_cache *kmem)
 // 上层确保地址合理，且对应page有PM_SLAB标志
 void kmem_cache_free(void *addr)
 {
-	struct slab *slab = (void *)SLAB_ALIGN_DOWN(addr);
+	struct slab *slab = (void *)SLAB_ALIGN_DOWN(addr), *n;
 	struct kmem_cache *kmem = slab->kmem;
-	bool holding = spinlock_holding(&kmem->lock);
-
-	if (!holding)
+	if (spinlock_holding(&kmem->lock)) {
+		slab_free(addr);
+		kmem->free++;
+	} else {
 		spinlock_acquire(&kmem->lock);
-
-	slab_free(addr);
-	kmem->free++;
-
-	/*
-	 * Shrink: if this slab became completely empty and the cache still
-	 * has other slabs, return this slab's backing pages to the buddy
-	 * allocator instead of keeping it around.
-	 */
-	if (slab_empty(slab)) {
-		bool only_slab = list_empty(&kmem->slabs_full) &&
-			         list_empty(&kmem->slabs_free) &&
-			         kmem->slabs_partial.next == &slab->list &&
-			         kmem->slabs_partial.prev == &slab->list;
-		if (!only_slab) {
-			kmem->total -= slab->total;
-			kmem->free -= slab->total;
-			list_del(&slab->list);
-			slab_destroy(slab);
-		}
-	}
-
-	if (!holding)
+		slab_free(addr);
+		kmem->free++;
 		spinlock_release(&kmem->lock);
+	}
 }
 
 void kmem_cache_flush(struct kmem_cache *kmem)
@@ -294,10 +251,8 @@ void kmem_cache_flush(struct kmem_cache *kmem)
 	if (unlikely(!kmem))
 		panic("null pointer in %s", __func__);
 	spinlock_acquire(&kmem->lock);
-	if (kmem->free < kmem->high) {
-		spinlock_release(&kmem->lock);
+	if (kmem->free < kmem->high)
 		return;
-	}
 	struct slab *s, *n;
 	list_for_each_entry_safe(s, n, &kmem->slabs_partial, list)
 	{
@@ -305,21 +260,4 @@ void kmem_cache_flush(struct kmem_cache *kmem)
 			list_move(&s->list, &kmem->slabs_free);
 	}
 	spinlock_release(&kmem->lock);
-}
-
-size_t kmem_ptr_size(void *ptr)
-{
-	struct slab *slab = (void *)SLAB_ALIGN_DOWN(ptr);
-	return slab->kmem->obj_size;
-}
-
-void slab_shrink(void)
-{
-	/*
-	 * Empty-slab shrink is currently performed eagerly on every
-	 * kmem_cache_free() whenever a slab becomes empty and other slabs
-	 * remain in the cache.  A global list of kmem_cache structures could
-	 * be added later to proactively scan and shrink caches under memory
-	 * pressure.
-	 */
 }
