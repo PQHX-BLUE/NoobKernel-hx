@@ -26,3 +26,5 @@ int kmem_cache_init(struct kmem_cache *kmem, const char *name, size_t obj_size,
 void *kmem_cache_alloc(struct kmem_cache *kmem);
 void kmem_cache_free(void *addr);
 void kmem_cache_flush(struct kmem_cache *kmem);
+void slab_shrink(void);
+size_t kmem_ptr_size(void *ptr);
