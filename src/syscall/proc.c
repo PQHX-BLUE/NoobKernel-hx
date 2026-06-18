@@ -83,14 +83,20 @@ int64_t sys_clone(void)
 {
 	struct proc *p = thiscpu()->proc;
 	int flags = arg_int(0);
+	uintptr_t child_stack = arg_ptr(1);
+	uintptr_t parent_tidp = arg_ptr(3);
 	uintptr_t child_tidp = arg_ptr(4);
+	uintptr_t tls = arg_ptr(5);
 
 	struct proc *np = alloc_proc();
 	if (!np)
 		return -ENOMEM;
 
 	np->pid = alloc_pid();
-	np->tgid = p->tgid;
+	if (flags & CLONE_THREAD)
+		np->tgid = p->tgid;		/* same thread group */
+	else
+		np->tgid = np->pid;		/* new process group */
 	strncpy(np->comm, p->comm, sizeof(np->comm));
 	np->lock = SPINLOCK_INITIALIZER(np->comm);
 
@@ -112,43 +118,50 @@ int64_t sys_clone(void)
 		return -ENOMEM;
 	}
 
-	if (uvmcopy(p->pagetable, np->pagetable, 0, USER_TOP)) {
-		free_proc(np);
-		return -ENOMEM;
-	}
+	if (flags & CLONE_VM) {
+		/* share pagetable with parent (threads in same address space) */
+		pagetable_destroy(np->pagetable);
+		np->pagetable = p->pagetable;
+	} else {
+		/* full fork: copy parent's user memory */
+		if (uvmcopy(p->pagetable, np->pagetable, 0, USER_TOP)) {
+			free_proc(np);
+			return -ENOMEM;
+		}
 
-	/* Duplicate parent's VMAs for the child so COW faults
-	 * have valid VMA permission checks. */
-	{
-		struct list_head *vpos;
-		list_for_each(vpos, &p->vma) {
-			struct vma *pvma = list_entry(vpos, struct vma, list);
-			struct vma *cvma = vma_create(pvma->start, pvma->length,
-							pvma->perm, pvma->type);
-			if (!cvma) {
-				free_proc(np);
-				return -ENOMEM;
-			}
-			if (vma_insert(np, cvma) < 0) {
-				kfree(cvma);
-				free_proc(np);
-				return -ENOMEM;
+		/* Duplicate parent's VMAs for the child so COW faults
+		 * have valid VMA permission checks. */
+		{
+			struct list_head *vpos;
+			list_for_each(vpos, &p->vma) {
+				struct vma *pvma = list_entry(vpos, struct vma, list);
+				struct vma *cvma = vma_create(pvma->start, pvma->length,
+								pvma->perm, pvma->type);
+				if (!cvma) {
+					free_proc(np);
+					return -ENOMEM;
+				}
+				if (vma_insert(np, cvma) < 0) {
+					kfree(cvma);
+					free_proc(np);
+					return -ENOMEM;
+				}
 			}
 		}
-	}
 
-	uintptr_t tramp_pa = walkaddr(kpagetable, TRAMPOLINE);
-	if (mappages(np->pagetable, TRAMPOLINE, tramp_pa, 1,
-		     PTE_R | PTE_X | PTE_V)) {
-		free_proc(np);
-		return -ENOMEM;
-	}
+		uintptr_t tramp_pa = walkaddr(kpagetable, TRAMPOLINE);
+		if (mappages(np->pagetable, TRAMPOLINE, tramp_pa, 1,
+			     PTE_R | PTE_X | PTE_V)) {
+			free_proc(np);
+			return -ENOMEM;
+		}
 
-	uintptr_t sigtramp_pa = walkaddr(kpagetable, SIGNAL_TRAMPOLINE);
-	if (mappages(np->pagetable, SIGNAL_TRAMPOLINE, sigtramp_pa, 1,
-		     PTE_R | PTE_X | PTE_U | PTE_V)) {
-		free_proc(np);
-		return -ENOMEM;
+		uintptr_t sigtramp_pa = walkaddr(kpagetable, SIGNAL_TRAMPOLINE);
+		if (mappages(np->pagetable, SIGNAL_TRAMPOLINE, sigtramp_pa, 1,
+			     PTE_R | PTE_X | PTE_U | PTE_V)) {
+			free_proc(np);
+			return -ENOMEM;
+		}
 	}
 
 	for (int i = 0; i < NSIG; i++)
@@ -163,8 +176,6 @@ int64_t sys_clone(void)
 		return -ENOMEM;
 	}
 	memcpy(ntf, p->tf, sizeof(struct trapframe));
-	// errorf("TRAPFRAME: pid=%d tf_pa=%p (cloned from pid=%d)",
-	//        np->pid, ntf, p->pid);
 
 	uintptr_t ntf_pa = (uintptr_t)ntf;
 	if (mappages(np->pagetable, TRAPFRAME, ntf_pa, 1,
@@ -174,11 +185,13 @@ int64_t sys_clone(void)
 		return -ENOMEM;
 	}
 	np->tf = ntf;
-	uintptr_t child_stack = arg_ptr(1);
 	if (child_stack)
 		np->tf->sp = child_stack;
 	np->tf->a0 = 0;
 	np->tf->epc += 4;
+
+	if (flags & CLONE_SETTLS)
+		np->tf->tp = tls;
 
 	u64 stack_top = (u64)np->kstack + KSTACK_SIZE;
 	stack_top &= ~0xFULL;
@@ -186,10 +199,15 @@ int64_t sys_clone(void)
 
 	fd_table_free(np->fd_table);
 	np->fd_table = NULL;
-	np->fd_table = fd_table_dup(p->fd_table);
-	if (!np->fd_table) {
-		free_proc(np);
-		return -ENOMEM;
+	if (flags & CLONE_FILES) {
+		/* share fd table with parent */
+		np->fd_table = p->fd_table;
+	} else {
+		np->fd_table = fd_table_dup(p->fd_table);
+		if (!np->fd_table) {
+			free_proc(np);
+			return -ENOMEM;
+		}
 	}
 
 	spinlock_acquire(&p->lock);
@@ -207,10 +225,15 @@ int64_t sys_clone(void)
 	enqueue_proc(r_tp(), np);
 
 
-	if (flags & 0x01000000) { /* CLONE_CHILD_SETTID */
+	if (flags & CLONE_CHILD_SETTID) {
 		np->child_tidp = child_tidp;
 		int pid = np->pid;
 		copyout(np->pagetable, child_tidp, &pid, sizeof(pid));
+	}
+
+	if (flags & CLONE_PARENT_SETTID) {
+		int pid = np->pid;
+		copyout(np->pagetable, parent_tidp, &pid, sizeof(pid));
 	}
 
 	return np->pid;
