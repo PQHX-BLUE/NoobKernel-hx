@@ -145,6 +145,8 @@ int64_t sys_rt_sigaction(void)
 int64_t sys_rt_sigreturn(void)
 {
 	struct proc *p = thiscpu()->proc;
+	if (!p->in_signal_handler)
+		return -EINVAL;
 	memcpy(p->tf, &p->saved_tf, sizeof(struct trapframe));
 	p->in_signal_handler = false;
 	return p->tf->a0;

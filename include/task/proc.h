@@ -173,3 +173,4 @@ pid_t alloc_pid();
 struct proc *alloc_proc();
 void free_proc(struct proc *p);
 void reparent_to_init(struct proc *p);
+void check_and_deliver_signal(struct proc *p);

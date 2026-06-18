@@ -255,6 +255,8 @@ void usertrapret(void)
 			      epc, sp, p->tf->ra, p->tf->a0, p->tf->a7);
 	}
 
+	check_and_deliver_signal(p);
+
 	p->tf->kernel_satp = ARCH_MMU_ROOT_MAKE(kpagetable);
 	p->tf->kernel_sp = (uintptr_t)p->kstack + KSTACK_SIZE;
 	p->tf->kernel_trap = (uintptr_t)usertrap;
