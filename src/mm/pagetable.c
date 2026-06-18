@@ -109,6 +109,42 @@ int mappages(pagetable_t pagetable, uintptr_t va, uintptr_t pa, size_t npages,
 	return 0;
 }
 
+/* After clearing a PTE at `va`, check if the containing page table
+ * at `level` is now empty. If so, free it and clear the parent PTE. */
+static void try_free_pte_level(pagetable_t pagetable, uintptr_t va, int level)
+{
+	if (level <= 0 || level > 2)
+		return;
+
+	pagetable_t ptbl = pagetable;
+	/* Walk down to the parent page table that contains the PTE at `level`. */
+	for (int l = 2; l > level; l--) {
+		pte_t *pte = &ptbl[PX(l, va)];
+		if (!(*pte & PTE_V))
+			return;
+		ptbl = (pagetable_t)PTE2PA(*pte);
+	}
+
+	pte_t *parent_pte = &ptbl[PX(level, va)];
+	if (!(*parent_pte & PTE_V))
+		return;
+
+	pagetable_t pt = (pagetable_t)PTE2PA(*parent_pte);
+
+	/* Check if all entries in this page table are unused. */
+	for (int i = 0; i < PTES_PER_PAGE; i++) {
+		if (pt[i] & (PTE_V | PTE_M))
+			return;
+	}
+
+	/* All entries empty: free the page table page and clear parent PTE. */
+	kfree_page(pt);
+	*parent_pte = 0;
+
+	/* Recursively check the next level up. */
+	try_free_pte_level(pagetable, va, level + 1);
+}
+
 int unmappages(pagetable_t pagetable, uintptr_t vm, size_t npages)
 {
 	pte_t *pte;
@@ -124,6 +160,7 @@ int unmappages(pagetable_t pagetable, uintptr_t vm, size_t npages)
 			if (refs == 0)
 				kfree_page(page);
 			*pte = 0;
+			try_free_pte_level(pagetable, a, 1);
 		} else {
 			debugf("trying unmap not mapped page");
 		}
