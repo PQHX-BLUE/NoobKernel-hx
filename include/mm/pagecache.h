@@ -14,6 +14,7 @@ struct page_cache_entry {
 	void *data;                 /* page data (PAGE_SIZE bytes) */
 	int refs;                   /* reference count */
 	bool dirty;                 /* needs writeback */
+	bool uptodate;              /* data loaded from backing store */
 };
 
 void page_cache_init(void);

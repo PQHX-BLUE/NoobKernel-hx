@@ -51,6 +51,7 @@ struct page_cache_entry *page_cache_get(struct inode *inode, uintptr_t offset)
 	pce->offset = page_off;
 	pce->refs = 1;
 	pce->dirty = false;
+	pce->uptodate = false;
 	list_add_tail(&pce->list, &mapping->pages);
 	spinlock_release(&mapping->lock);
 	return pce;

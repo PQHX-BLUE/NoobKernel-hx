@@ -75,10 +75,22 @@ struct inode *inode_alloc(struct super_block *sb)
 	if (sb && sb->s_op && sb->s_op->alloc_inode) {
 		struct inode *alloced = sb->s_op->alloc_inode(sb);
 		if (IS_ERR(alloced)) {
+			if (inode->i_mapping)
+				kfree(inode->i_mapping);
 			kmem_cache_free(inode);
 			return alloced;
 		}
 		if (alloced) {
+			/* Transfer i_mapping to the fs-specific inode
+			 * if it doesn't have one, so that page cache
+			 * always has an address_space to work with.
+			 */
+			if (!alloced->i_mapping) {
+				alloced->i_mapping = inode->i_mapping;
+				inode->i_mapping = NULL;
+			} else {
+				kfree(inode->i_mapping);
+			}
 			kmem_cache_free(inode);
 			return alloced;
 		}
@@ -93,12 +105,6 @@ void inode_free(struct inode *inode)
 		return;
 	}
 
-	if (inode->i_sb && inode->i_sb->s_op &&
-	    inode->i_sb->s_op->destroy_inode) {
-		inode->i_sb->s_op->destroy_inode(inode);
-		return;
-	}
-
 	spinlock_acquire(&inode_state.lock);
 	hashtable_delete(&inode_state.ht, (void *)inode->i_ino);
 	list_del(&inode->i_list);
@@ -107,6 +113,13 @@ void inode_free(struct inode *inode)
 
 	if (inode->i_mapping) {
 		kfree(inode->i_mapping);
+		inode->i_mapping = NULL;
+	}
+
+	if (inode->i_sb && inode->i_sb->s_op &&
+	    inode->i_sb->s_op->destroy_inode) {
+		inode->i_sb->s_op->destroy_inode(inode);
+		return;
 	}
 
 	kmem_cache_free(inode);
