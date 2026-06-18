@@ -1057,3 +1057,19 @@ int64_t sys_times(void)
 	}
 	return 0;
 }
+
+int64_t sys_set_tid_address(void)
+{
+	uintptr_t tidptr = arg_ptr(0);
+	struct proc *p = thiscpu()->proc;
+	p->child_tidp = tidptr;
+	return p->pid;
+}
+
+int64_t sys_set_robust_list(void)
+{
+	/* Accept the robust list address but don't process it yet.
+	 * A full implementation would walk the list on thread exit
+	 * and call futex(FUTEX_WAKE) on each locked mutex. */
+	return 0;
+}

@@ -80,6 +80,9 @@ extern int64_t sys_dup2(void);
 extern int64_t sys_writev(void);
 extern int64_t sys_futex(void);
 
+extern int64_t sys_set_tid_address(void);
+extern int64_t sys_set_robust_list(void);
+
 void sys_shutdown(void)
 {
 	arch_shutdown();
@@ -189,8 +192,8 @@ void syscall_dispatch(void)
 		sys_shutdown();
 		return;
 
-	case SYS_set_tid_address: ret = stub_ok(); break;
-	case SYS_set_robust_list: ret = stub_ok(); break;
+	case SYS_set_tid_address: ret = sys_set_tid_address(); break;
+	case SYS_set_robust_list: ret = sys_set_robust_list(); break;
 	case SYS_rt_sigprocmask: ret = stub_ok(); break;
 	case SYS_rt_sigsuspend: ret = stub_ok(); break;
 	case SYS_getuid:  ret = 0; break;
