@@ -3,8 +3,49 @@
 #include <misc/list.h>
 #include <misc/stddef.h>
 #include <sync/spinlock.h>
-#include <fs/fd_table.h>
-#include <fs/dentry.h>
+#include <ipc/signal.h>
+
+struct fd_table;
+struct dentry;
+
+struct trapframe {
+	/*   0 */ u64 kernel_satp;
+	/*   8 */ u64 kernel_sp;
+	/*  16 */ u64 kernel_trap;
+	/*  24 */ u64 epc;
+	/*  32 */ u64 kernel_hartid;
+	/*  40 */ u64 ra;
+	/*  48 */ u64 sp;
+	/*  56 */ u64 gp;
+	/*  64 */ u64 tp;
+	/*  72 */ u64 t0;
+	/*  80 */ u64 t1;
+	/*  88 */ u64 t2;
+	/*  96 */ u64 s0;
+	/* 104 */ u64 s1;
+	/* 112 */ u64 a0;
+	/* 120 */ u64 a1;
+	/* 128 */ u64 a2;
+	/* 136 */ u64 a3;
+	/* 144 */ u64 a4;
+	/* 152 */ u64 a5;
+	/* 160 */ u64 a6;
+	/* 168 */ u64 a7;
+	/* 176 */ u64 s2;
+	/* 184 */ u64 s3;
+	/* 192 */ u64 s4;
+	/* 200 */ u64 s5;
+	/* 208 */ u64 s6;
+	/* 216 */ u64 s7;
+	/* 224 */ u64 s8;
+	/* 232 */ u64 s9;
+	/* 240 */ u64 s10;
+	/* 248 */ u64 s11;
+	/* 256 */ u64 t3;
+	/* 264 */ u64 t4;
+	/* 272 */ u64 t5;
+	/* 280 */ u64 t6;
+};
 
 #define PROC_UNUSED 0
 #define PROC_IDLE 1
@@ -81,6 +122,7 @@ struct proc {
 
 	pagetable_t pagetable;
 	struct list_head vma;
+	u64 brk;
 
 	struct context ctx;
 	struct ktrapframe ktf;
@@ -98,7 +140,22 @@ struct proc {
 	struct dentry *pwd;
 
 	spinlock_t lock;
+
+	void *chan;
+	u64 wakeup_tick;
+	int exit_code;
+	uintptr_t child_tidp;
+	struct list_head proc_list;
+
+	u64 sig_pending;
+	u64 sig_blocked;
+	void (*sighandlers[NSIG])(int);
+	struct trapframe saved_tf;
+	bool in_signal_handler;
 };
+
+extern struct list_head proc_list;
+extern spinlock_t proc_list_lock;
 
 struct cpu {
 	struct proc *proc;
@@ -112,5 +169,7 @@ struct cpu {
 void init_cpu(u64 id);
 struct cpu *thiscpu();
 
+pid_t alloc_pid();
 struct proc *alloc_proc();
 void free_proc(struct proc *p);
+void reparent_to_init(struct proc *p);

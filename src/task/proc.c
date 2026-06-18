@@ -164,3 +164,36 @@ void free_proc(struct proc *p)
 
 	kfree(p);
 }
+
+void reparent_to_init(struct proc *p)
+{
+	struct list_head *pos, *n;
+	struct proc *init = NULL;
+
+	/* find init process (pid == 2) */
+	spinlock_acquire(&proc_list_lock);
+	list_for_each(pos, &proc_list) {
+		struct proc *c = list_entry(pos, struct proc, proc_list);
+		if (c->pid == 2) {
+			init = c;
+			break;
+		}
+	}
+	spinlock_release(&proc_list_lock);
+
+	if (!init)
+		return;
+
+	spinlock_acquire(&p->lock);
+	list_for_each_safe(pos, n, &p->children) {
+		struct proc *child = list_entry(pos, struct proc, sibling);
+		spinlock_acquire(&child->lock);
+		child->parent = init;
+		spinlock_release(&child->lock);
+		list_del(&child->sibling);
+		spinlock_acquire(&init->lock);
+		list_add_tail(&child->sibling, &init->children);
+		spinlock_release(&init->lock);
+	}
+	spinlock_release(&p->lock);
+}
