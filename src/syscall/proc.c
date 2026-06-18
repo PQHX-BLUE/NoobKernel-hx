@@ -146,7 +146,7 @@ int64_t sys_clone(void)
 	uintptr_t ntf_pa = (uintptr_t)ntf;
 	if (mappages(np->pagetable, TRAPFRAME, ntf_pa, 1,
 		     PTE_R | PTE_W | PTE_V)) {
-		kfree_page(ntf);
+		np->tf = ntf;	/* ensure free_proc can find and free it */
 		free_proc(np);
 		return -ENOMEM;
 	}
@@ -162,6 +162,7 @@ int64_t sys_clone(void)
 	np->ctx.sp = stack_top;
 
 	fd_table_free(np->fd_table);
+	np->fd_table = NULL;
 	np->fd_table = fd_table_dup(p->fd_table);
 	if (!np->fd_table) {
 		free_proc(np);
