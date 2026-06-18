@@ -1,10 +1,12 @@
 #include <fs/inode.h>
+#include <fs/file.h>
 #include <fs/super.h>
 #include <misc/log.h>
 #include <misc/errno.h>
 #include <misc/complier.h>
 #include <misc/hashtable.h>
 #include <mm/slab.h>
+#include <mm/kalloc.h>
 #include <sync/spinlock.h>
 
 static struct kmem_cache inode_cache;
@@ -38,7 +40,7 @@ struct inode *inode_alloc(struct super_block *sb)
 {
 	struct inode *inode = kmem_cache_alloc(&inode_cache);
 	if (!inode) {
-		return PTR(-ENOMEM);
+		return PTR(ENOMEM);
 	}
 
 	inode->i_ino = 0;
@@ -56,7 +58,12 @@ struct inode *inode_alloc(struct super_block *sb)
 	inode->i_sb = sb;
 	inode->i_op = NULL;
 	inode->i_fop = NULL;
-	inode->i_mapping = NULL;
+	inode->i_mapping = kzalloc(sizeof(struct address_space));
+	if (inode->i_mapping) {
+		INIT_LIST_HEAD(&inode->i_mapping->pages);
+		inode->i_mapping->lock = SPINLOCK_INITIALIZER("mapping");
+		inode->i_mapping->host = inode;
+	}
 	inode->i_private = NULL;
 
 	INIT_LIST_HEAD(&inode->i_list);
@@ -97,6 +104,10 @@ void inode_free(struct inode *inode)
 	list_del(&inode->i_list);
 	inode_state.count--;
 	spinlock_release(&inode_state.lock);
+
+	if (inode->i_mapping) {
+		kfree(inode->i_mapping);
+	}
 
 	kmem_cache_free(inode);
 }

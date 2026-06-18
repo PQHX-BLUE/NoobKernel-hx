@@ -20,6 +20,7 @@ struct file_operations {
 	int (*flush)(struct file *file);
 	int (*fsync)(struct file *file);
 	int (*fasync)(struct file *file, int on);
+	int (*readdir)(struct file *file, void *buf, size_t count, loff_t *pos);
 };
 
 struct address_space_operations {
@@ -31,6 +32,7 @@ struct address_space_operations {
 
 struct address_space {
 	struct inode *host;
+	struct list_head pages;          /* list of page_cache_entry */
 	struct address_space_operations *a_ops;
 	void *private_data;
 	spinlock_t lock;
