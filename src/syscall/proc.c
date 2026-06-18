@@ -173,6 +173,8 @@ int64_t sys_clone(void)
 	list_add_tail(&np->sibling, &p->children);
 	spinlock_release(&p->lock);
 
+	if (np->pwd)
+		dentry_put(np->pwd);	// release root dentry acquired by alloc_proc
 	np->pwd = p->pwd;
 	if (np->pwd)
 		dentry_get(np->pwd);
