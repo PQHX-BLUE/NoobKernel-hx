@@ -10,12 +10,6 @@
 
 struct page pages[PAGE_NUM];
 
-struct page_list {
-	uintptr_t addr;
-	struct list_head list;
-};
-static struct list_head page_free_list;
-size_t single_free_pages = 0;
 extern size_t buddy_free_pages;
 
 static inline int addr2index(uintptr_t addr)
@@ -98,25 +92,6 @@ void print_pm_layout()
 	printf("\x1b[0m");
 }
 
-static int collect_free_pages()
-{
-	// INIT_LIST_HEAD(&page_free_list);
-	// // 遍历所有页面，将空闲页面添加到free_pages列表
-	// for (size_t i = 0; i < PAGE_NUM; i++) {
-	// 	if (pages[i].refs == 0 && !(pages[i].flags & PM_STATIC)) {
-	// 		single_free_pages++;
-	// 		struct page_list *new_page =
-	// 			slab_alloc(sizeof(struct page_list));
-	// 		if (new_page == NULL) {
-	// 			return -ENOMEM;
-	// 		}
-	// 		new_page->addr = index2addr(i);
-	// 		list_add(&new_page->list, &page_free_list);
-	// 	}
-	// }
-	return 0;
-}
-
 int pm_init()
 {
 	int ret = pm_pages_init();
@@ -130,10 +105,6 @@ int pm_init()
 		return ret;
 
 	kalloc_init();
-
-	ret = collect_free_pages();
-	if (ret)
-		return ret;
 
 	infof("Free Pages: %zu, Usage: %u%%", get_free_pages_num(),
 	      100 - get_free_pages_num() * 100ULL / PAGE_NUM);
@@ -161,52 +132,7 @@ void *page2addr(struct page *page)
 	return (void *)index2addr(index);
 }
 
-void *page_alloc(u8 flags)
-{
-	// if (list_empty(&page_free_list)) {
-	// 	return NULL; // 没有空闲页面
-	// }
-
-	// struct page_list *page_entry =
-	// 	list_first_entry(&page_free_list, struct page_list, list);
-	// list_del(&page_entry->list);
-	// uintptr_t addr = page_entry->addr;
-	// slab_free(page_entry);
-
-	// int index = addr2index(addr);
-	// if (index == -1) {
-	// 	return NULL;
-	// }
-	// pages[index].flags = flags;
-	// single_free_pages--;
-
-	// return (void *)addr;
-	panic("calling unimplemented function");
-}
-
-int page_free(void *addr)
-{
-	// if (addr == NULL) {
-	// 	return -EINVAL;
-	// }
-
-	// int index = addr2index((uintptr_t)addr);
-	// if (index == -1 || pages[index].refs != 0 || pages[index].flags) {
-	// 	return -EINVAL;
-	// }
-	// struct page_list *new_page = slab_alloc(sizeof(struct page_list));
-	// if (new_page == NULL) {
-	// 	return -ENOMEM; // 内存分配失败
-	// }
-	// single_free_pages++;
-	// pages[index].flags = 0;
-	// new_page->addr = (uintptr_t)addr;
-	// list_add(&new_page->list, &page_free_list); // 将页面重新加入空闲列表
-	// return 0;
-	panic("calling unimplemented function");
-}
-
 size_t get_free_pages_num()
 {
-	return buddy_free_pages + single_free_pages;
+	return buddy_free_pages;
 }

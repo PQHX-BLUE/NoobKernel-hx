@@ -1,19 +1,24 @@
 #include <task/proc.h>
+#include <task/sched.h>
 #include <config.h>
 #include <hal/riscv.h>
 #include <mm/kalloc.h>
 #include <mm/pagetable.h>
+#include <mm/buddy.h>
+#include <mm/vm.h>
 #include <mm/vma.h>
 #include <sync/atomic.h>
 #include <misc/string.h>
 #include <fs/fd_table.h>
 #include <fs/vfs.h>
-
-extern pagetable_t kpagetable;
+#include <platform/qemu_virt.h>
 
 static struct cpu cpus[CPU_NUM];
 extern void idle_loop(void);
 static atomic64_t next_pid = ATOMIC64_INIT(PID_MIN);
+
+struct list_head proc_list;
+spinlock_t proc_list_lock = SPINLOCK_INITIALIZER("proc_list");
 
 pid_t alloc_pid(void)
 {
@@ -57,6 +62,8 @@ void init_cpu(u64 id)
 	strcpy(c->idle.comm, "idle");
 	c->idle.parent = NULL;
 	INIT_LIST_HEAD(&c->idle.sibling);
+	INIT_LIST_HEAD(&c->idle.children);
+	INIT_LIST_HEAD(&c->idle.proc_list);
 	c->idle.lock = SPINLOCK_INITIALIZER("idle");
 	c->proc = &c->idle;
 	w_gp((uintptr_t)&c->idle.ktf);
@@ -86,6 +93,16 @@ struct proc *alloc_proc()
 		dentry_get(p->pwd);
 	}
 
+	INIT_LIST_HEAD(&p->vma);
+	p->brk = 0;
+	INIT_LIST_HEAD(&p->children);
+	INIT_LIST_HEAD(&p->sibling);
+	INIT_LIST_HEAD(&p->proc_list);
+
+	spinlock_acquire(&proc_list_lock);
+	list_add_tail(&p->proc_list, &proc_list);
+	spinlock_release(&proc_list_lock);
+
 	return p;
 }
 
@@ -102,13 +119,24 @@ void free_proc(struct proc *p)
 		p->parent = NULL;
 	}
 
-	if (p->kstack)
-		kfree(p->kstack);
-
-	if (p->tf)
-		kfree(p->tf);
-
 	if (p->pagetable && p->pagetable != kpagetable) {
+		/*
+		 * Clear special kernel mappings before tearing down the page
+		 * table.  The trampoline and signal-trampoline pages are shared
+		 * with the kernel and must not be freed; the trapframe page is
+		 * freed explicitly below.
+		 */
+		pte_t *pte;
+		pte = va2pte(p->pagetable, TRAMPOLINE, false);
+		if (pte)
+			*pte = 0;
+		pte = va2pte(p->pagetable, SIGNAL_TRAMPOLINE, false);
+		if (pte)
+			*pte = 0;
+		pte = va2pte(p->pagetable, TRAPFRAME, false);
+		if (pte)
+			*pte = 0;
+
 		struct list_head *pos, *n;
 		list_for_each_safe(pos, n, &p->vma)
 		{
@@ -118,15 +146,21 @@ void free_proc(struct proc *p)
 		pagetable_destroy(p->pagetable);
 	}
 
-	if (p->fd_table) {
-		fd_table_free(p->fd_table);
-		p->fd_table = NULL;
-	}
+	if (p->kstack)
+		buddy_free(p->kstack);
 
-	if (p->pwd) {
+	if (p->tf)
+		kfree_page(p->tf);
+
+	if (p->pwd)
 		dentry_put(p->pwd);
-		p->pwd = NULL;
-	}
+
+	if (p->fd_table)
+		fd_table_free(p->fd_table);
+
+	spinlock_acquire(&proc_list_lock);
+	list_del(&p->proc_list);
+	spinlock_release(&proc_list_lock);
 
 	kfree(p);
 }

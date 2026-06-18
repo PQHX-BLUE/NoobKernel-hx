@@ -3,6 +3,7 @@
 #include <misc/string.h>
 #include <mm/kalloc.h>
 #include <mm/pagetable.h>
+#include <mm/pm.h>
 #include <mm/vm.h>
 #include <misc/align.h>
 
@@ -17,7 +18,7 @@ pte_t *va2pte(pagetable_t pagetable, uintptr_t va, bool alloc)
 			// 如果下一级页表没创建且：
 			//    需要创建：分配一页内存存放下一级页表
 			//    无需创建：直接返回NULL表示未找到
-			if (!alloc || (pagetable = kzalloc(PAGE_SIZE)) == NULL)
+			if (!alloc || (pagetable = kzalloc_page()) == NULL)
 				return NULL;
 			*pte = PA2PTE(pagetable) | PTE_V;
 		}
@@ -42,30 +43,36 @@ uintptr_t walkaddr(pagetable_t pagetable, uintptr_t va)
 	return pa;
 }
 
-pagetable_t pagetable_create() { return kzalloc(PAGE_SIZE); }
+pagetable_t pagetable_create() { return kzalloc_page(); }
 
 static void pagetable_destroy_level(pagetable_t pagetable, int level)
 {
 	if (pagetable == NULL)
 		return;
 
-	// 如果不是叶子页表（level > 0），递归释放子页表
 	if (level > 0) {
-		for (int i = 0; i < 512; i++) {
+		for (int i = 0; i < PTES_PER_PAGE; i++) {
 			pte_t pte = pagetable[i];
 			if (pte & PTE_V) {
-				// 检查是否为大页？在 Sv39 中，level 1/2
-				// 不能是大页（除非扩展），我们假设全是 4KB 页
-				// 所以只要 level > 0 且
-				// PTE_V，就一定是下一级页表
-				pagetable_t child = (pagetable_t)PTE2PA(pte);
+				pagetable_t child =
+				    (pagetable_t)PTE2PA(pte);
 				pagetable_destroy_level(child, level - 1);
+			}
+		}
+	} else {
+		/* level == 0: free leaf physical pages owned by the buddy allocator */
+		for (int i = 0; i < PTES_PER_PAGE; i++) {
+			pte_t pte = pagetable[i];
+			if (pte & PTE_M) {
+				void *leaf = (void *)PTE2PA(pte);
+				struct page *pg = addr2page(leaf);
+				if (pg && (pg->flags & PM_BUDDY))
+					kfree_page(leaf);
 			}
 		}
 	}
 
-	// 释放当前页表页（注意：pagetable 是虚拟地址，需能被 kfree 释放）
-	kfree(pagetable);
+	kfree_page(pagetable);
 }
 
 void pagetable_destroy(pagetable_t pagetable)
@@ -92,6 +99,8 @@ int mappages(pagetable_t pagetable, uintptr_t va, uintptr_t pa, size_t npages,
 	perm &= 0x3f;
 	for (size_t i = 0; i < npages; i++) {
 		pte = va2pte(pagetable, va + i * PAGE_SIZE, true);
+		if (!pte)
+			return -ENOMEM;
 		if (*pte & PTE_M) {
 			return -EADDRINUSE;
 		}
@@ -109,6 +118,7 @@ int unmappages(pagetable_t pagetable, uintptr_t vm, size_t npages)
 		if ((pte = va2pte(pagetable, a, false)) == NULL)
 			continue;
 		if(*pte & PTE_M){
+			kfree_page((void *)PTE2PA(*pte));
 			*pte = 0;
 		}else{
 			debugf("trying unmap not mapped page");
