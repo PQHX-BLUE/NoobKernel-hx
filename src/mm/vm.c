@@ -5,6 +5,7 @@
 #include <mm/kalloc.h>
 #include <mm/pm.h>
 #include <mm/vma.h>
+#include <mm/pagecache.h>
 #include <trap/trap.h>
 #include <ipc/signal.h>
 #include <fs/file.h>
@@ -184,36 +185,55 @@ int do_page_fault(struct proc *p, uintptr_t faddr, int cause)
 		}
 	}
 
-	/* File-backed mapping: fault in the page from the backing file. */
+	/* File-backed mapping: fault in the page from the page cache. */
 	if (v->type == VMA_FILE) {
-		void *page = kzalloc_page();
-		if (!page)
-			return -1;
-
 		struct file *fp = v->file;
-		if (!fp) {
-			kfree_page(page);
+		if (!fp || !fp->f_inode)
+			return -1;
+
+		struct inode *inode = fp->f_inode;
+		uintptr_t file_off = v->offset + (va - v->start);
+
+		/* Get page from page cache (find or allocate) */
+		struct page_cache_entry *pce = page_cache_get(inode, file_off);
+		if (!pce)
+			return -1;
+
+		/* If not uptodate, read from backing store */
+		if (!pce->uptodate) {
+			if (inode->i_fop && inode->i_fop->read) {
+				struct file tmp = { .f_inode = inode,
+						    .f_op = inode->i_fop,
+						    .f_pos = file_off };
+				ssize_t nr = inode->i_fop->read(&tmp, pce->data,
+								PAGE_SIZE,
+								&tmp.f_pos);
+				if (nr < 0)
+					nr = 0;
+				if ((size_t)nr < PAGE_SIZE)
+					memset((char *)pce->data + nr, 0,
+					       PAGE_SIZE - nr);
+			}
+			pce->uptodate = true;
+		}
+
+		/* Map the cached page into the process address space.
+		 * Map read-only so StorePageFault triggers COW above,
+		 * which gives private copies for MAP_PRIVATE and shared
+		 * access for MAP_SHARED. */
+		int pte_flags = PTE_R | PTE_U | PTE_V | PTE_M;
+		if (v->perm & PTE_X)
+			pte_flags |= PTE_X;
+
+		if (mappages(p->pagetable, va, (uintptr_t)pce->data, 1,
+			     pte_flags) < 0) {
+			page_cache_put(pce);
 			return -1;
 		}
 
-		size_t pgoff = (va - v->start) / PAGE_SIZE;
-		loff_t read_off = v->offset + (loff_t)pgoff * PAGE_SIZE;
-
-		loff_t saved_off = fp->f_pos;
-		vfs_lseek(fp, read_off, SEEK_SET);
-		ssize_t nr = vfs_read(fp, page, PAGE_SIZE);
-		if (nr < 0)
-			nr = 0;
-		if ((size_t)nr < PAGE_SIZE)
-			memset((char *)page + nr, 0, PAGE_SIZE - nr);
-		fp->f_pos = saved_off;
-
-		int pte_flags = (v->perm & (PTE_R | PTE_W | PTE_X | PTE_U)) |
-				PTE_V | PTE_M;
-		if (mappages(p->pagetable, va, (uintptr_t)page, 1, pte_flags) < 0) {
-			kfree_page(page);
-			return -1;
-		}
+		/* Hold reference while page table entry exists.
+		 * page_cache_put will be called at munmap time when
+		 * the PTE is torn down. */
 		return 0;
 	}
 
