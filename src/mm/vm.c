@@ -3,6 +3,7 @@
 #include <mm/pagetable.h>
 #include <mm/vm.h>
 #include <mm/kalloc.h>
+#include <mm/pm.h>
 #include <mm/vma.h>
 #include <trap/trap.h>
 #include <ipc/signal.h>
@@ -118,8 +119,35 @@ int do_page_fault(struct proc *p, uintptr_t faddr, int cause)
 	if (!(v->perm & need_perm))
 		return -1;
 
-	/* allocate a zero-filled page and map it */
 	uintptr_t va = ALIGN_DOWN(faddr, PAGE_SIZE);
+
+	/* COW handling: read-only page in a writable VMA */
+	if (cause == StorePageFault && (v->perm & PTE_W)) {
+		pte_t *pte = va2pte(p->pagetable, va, false);
+		if (pte && (*pte & PTE_V) && !(*pte & PTE_W)) {
+			uintptr_t pa = PTE2PA(*pte);
+			struct page *pg = addr2page((void *)pa);
+			if (pg && page_ref_count(pg) > 1) {
+				/* True COW: allocate new page and copy */
+				void *new_page = kzalloc_page();
+				if (!new_page)
+					return -1;
+				memcpy(new_page, (void *)pa, PAGE_SIZE);
+				uint64_t flags = PTE_FLAGS(*pte) | PTE_W;
+				*pte = PA2PTE((uintptr_t)new_page) | flags;
+				page_ref_dec(pg);
+				sfence_vma();
+				return 0;
+			} else if (pg && page_ref_count(pg) == 1) {
+				/* Last reference: just grant write */
+				*pte |= PTE_W;
+				sfence_vma();
+				return 0;
+			}
+		}
+	}
+
+	/* allocate a zero-filled page and map it */
 	void *page = kzalloc_page();
 	if (!page)
 		return -1;

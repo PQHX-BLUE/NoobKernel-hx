@@ -7,7 +7,7 @@
 struct vma *vma_create(uintptr_t start, size_t length, int perm, int type)
 {
 	if (start < VM_START || start + length >= VM_END ||
-	    type >= VMA_TYPE_START || type <= VMA_TYPE_END)
+	    type < VMA_TYPE_START || type > VMA_TYPE_END)
 		return NULL;
 	struct vma *vma = kzalloc(sizeof(struct vma));
 	if (!vma)
@@ -71,7 +71,6 @@ int vma_remove(struct proc *proc, uintptr_t start, size_t length)
 		return -ENOENT; // 要求精确匹配（简化逻辑）
 
 	vma_unmap_pages(proc, start, length);
-	list_del(&vma->list);
 	vma_destroy(vma);
 	return 0;
 }

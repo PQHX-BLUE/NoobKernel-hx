@@ -60,18 +60,21 @@ static int uvmcopy(pagetable_t old, pagetable_t new, uintptr_t start,
 			continue;
 
 		uintptr_t pa = PTE2PA(*pte);
-		int perm = PTE_FLAGS(*pte) & ~PTE_M;
-
-		void *new_page = kzalloc_page();
-		if (!new_page)
+		struct page *pg = addr2page((void *)pa);
+		if (!pg)
 			return -ENOMEM;
-		memcpy(new_page, (void *)pa, PAGE_SIZE);
 
-		if (mappages(new, va, (uintptr_t)new_page, 1,
-			     perm | PTE_M | PTE_V)) {
-			kfree_page(new_page);
+		/* COW: share page read-only, keep R|X|U|V, drop W, add M */
+		uint64_t new_flags = (*pte & (PTE_R | PTE_X | PTE_U | PTE_V)) & ~PTE_W;
+
+		if (mappages(new, va, pa, 1, new_flags | PTE_M) < 0)
 			return -ENOMEM;
-		}
+
+		/* Clear write on parent page too */
+		*pte &= ~PTE_W;
+
+		/* Both parent and child hold a reference */
+		page_ref_inc(pg);
 	}
 	return 0;
 }
@@ -112,6 +115,26 @@ int64_t sys_clone(void)
 	if (uvmcopy(p->pagetable, np->pagetable, 0, USER_TOP)) {
 		free_proc(np);
 		return -ENOMEM;
+	}
+
+	/* Duplicate parent's VMAs for the child so COW faults
+	 * have valid VMA permission checks. */
+	{
+		struct list_head *vpos;
+		list_for_each(vpos, &p->vma) {
+			struct vma *pvma = list_entry(vpos, struct vma, list);
+			struct vma *cvma = vma_create(pvma->start, pvma->length,
+							pvma->perm, pvma->type);
+			if (!cvma) {
+				free_proc(np);
+				return -ENOMEM;
+			}
+			if (vma_insert(np, cvma) < 0) {
+				kfree(cvma);
+				free_proc(np);
+				return -ENOMEM;
+			}
+		}
 	}
 
 	uintptr_t tramp_pa = walkaddr(kpagetable, TRAMPOLINE);
