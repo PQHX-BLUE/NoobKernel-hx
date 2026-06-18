@@ -136,6 +136,7 @@ struct proc {
 	pagetable_t pagetable;
 	struct list_head vma;
 	u64 brk;
+	uintptr_t stack_limit;
 
 	struct context ctx;
 	struct ktrapframe ktf;

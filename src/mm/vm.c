@@ -7,6 +7,8 @@
 #include <mm/vma.h>
 #include <trap/trap.h>
 #include <ipc/signal.h>
+#include <fs/file.h>
+#include <fs/vfs.h>
 
 extern char s_text[];
 extern char e_text[];
@@ -104,6 +106,41 @@ int do_page_fault(struct proc *p, uintptr_t faddr, int cause)
 
 	/* find the VMA covering this address */
 	struct vma *v = vma_find(p, faddr);
+
+	/* Stack auto-growth: fault is in the guard page (one page
+	 * immediately below the stack VMA).  Expand the VMA downward
+	 * so the demand-zero path below can map the new page.
+	 * Conditions:
+	 *  - user trapframe exists
+	 *  - fault is below current sp
+	 *  - fault is above the stack_limit floor (8 MB)
+	 *  - fault is exactly in the page adjacent to the stack VMA
+	 */
+	if (!v && p->tf && faddr >= p->stack_limit && faddr < p->tf->sp) {
+		struct vma *stack_vma = NULL;
+		struct list_head *pos;
+		list_for_each(pos, &p->vma) {
+			struct vma *vm = list_entry(pos, struct vma, list);
+			if (vm->type == VMA_STACK) {
+				stack_vma = vm;
+				break;
+			}
+		}
+		if (stack_vma) {
+			uintptr_t fpage = ALIGN_DOWN(faddr, PAGE_SIZE);
+			/* only expand into the page immediately below the
+			 * current stack bottom (the guard page); jumping
+			 * further means a real SIGSEGV */
+			if (fpage >= stack_vma->start - PAGE_SIZE &&
+			    fpage < stack_vma->start &&
+			    fpage >= p->stack_limit) {
+				stack_vma->start = fpage;
+				stack_vma->length += PAGE_SIZE;
+				v = stack_vma;
+			}
+		}
+	}
+
 	if (!v)
 		return -1;
 
@@ -145,6 +182,39 @@ int do_page_fault(struct proc *p, uintptr_t faddr, int cause)
 				return 0;
 			}
 		}
+	}
+
+	/* File-backed mapping: fault in the page from the backing file. */
+	if (v->type == VMA_FILE) {
+		void *page = kzalloc_page();
+		if (!page)
+			return -1;
+
+		struct file *fp = v->file;
+		if (!fp) {
+			kfree_page(page);
+			return -1;
+		}
+
+		size_t pgoff = (va - v->start) / PAGE_SIZE;
+		loff_t read_off = v->offset + (loff_t)pgoff * PAGE_SIZE;
+
+		loff_t saved_off = fp->f_pos;
+		vfs_lseek(fp, read_off, SEEK_SET);
+		ssize_t nr = vfs_read(fp, page, PAGE_SIZE);
+		if (nr < 0)
+			nr = 0;
+		if ((size_t)nr < PAGE_SIZE)
+			memset((char *)page + nr, 0, PAGE_SIZE - nr);
+		fp->f_pos = saved_off;
+
+		int pte_flags = (v->perm & (PTE_R | PTE_W | PTE_X | PTE_U)) |
+				PTE_V | PTE_M;
+		if (mappages(p->pagetable, va, (uintptr_t)page, 1, pte_flags) < 0) {
+			kfree_page(page);
+			return -1;
+		}
+		return 0;
 	}
 
 	/* allocate a zero-filled page and map it */

@@ -149,6 +149,8 @@ int64_t sys_clone(void)
 			}
 		}
 
+		np->stack_limit = p->stack_limit;
+
 		uintptr_t tramp_pa = walkaddr(kpagetable, TRAMPOLINE);
 		if (mappages(np->pagetable, TRAMPOLINE, tramp_pa, 1,
 			     PTE_R | PTE_X | PTE_V)) {
@@ -752,11 +754,15 @@ int64_t sys_execve(void)
 			vma_insert(p, load_vma);
 	}
 	{
+		/* Stack VMA: USER_TOP - USTACK_SIZE .. USER_TOP.
+		 * One unmapped guard page lives right below the VMA start.
+		 * stack_limit is the absolute floor (8 MB max stack). */
 		struct vma *stack_vma = vma_create(
 		    USER_TOP - USTACK_SIZE, USTACK_SIZE,
 		    PTE_R | PTE_W, VMA_STACK);
 		if (stack_vma)
 			vma_insert(p, stack_vma);
+		p->stack_limit = USER_TOP - (8 * 1024 * 1024);
 	}
 
 	/* ── 11. reset signal handlers ── */
