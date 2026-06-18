@@ -1,6 +1,7 @@
 #include <misc/errno.h>
 #include <misc/log.h>
 #include <misc/string.h>
+#include <hal/riscv.h>
 #include <mm/kalloc.h>
 #include <mm/pagetable.h>
 #include <mm/pm.h>
@@ -165,5 +166,6 @@ int unmappages(pagetable_t pagetable, uintptr_t vm, size_t npages)
 			debugf("trying unmap not mapped page");
 		}
 	}
+	sfence_vma();
 	return 0;
 }

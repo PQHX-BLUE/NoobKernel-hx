@@ -143,6 +143,7 @@ void free_proc(struct proc *p)
 			struct vma *vma = list_entry(pos, struct vma, list);
 			vma_remove(p, vma->start, vma->length);
 		}
+		sfence_vma();
 		pagetable_destroy(p->pagetable);
 	}
 

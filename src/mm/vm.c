@@ -234,6 +234,7 @@ int do_page_fault(struct proc *p, uintptr_t faddr, int cause)
 		/* Hold reference while page table entry exists.
 		 * page_cache_put will be called at munmap time when
 		 * the PTE is torn down. */
+		sfence_vma();
 		return 0;
 	}
 
@@ -253,6 +254,7 @@ int do_page_fault(struct proc *p, uintptr_t faddr, int cause)
 		return -1;
 	}
 
+	sfence_vma();
 	memset(page, 0, PAGE_SIZE);
 	return 0;
 }
