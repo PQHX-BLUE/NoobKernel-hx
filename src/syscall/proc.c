@@ -40,7 +40,6 @@
 #include <mm/pm.h>
 #include <misc/string.h>
 #include <misc/log.h>
-#include <misc/log.h>
 #include <misc/elf.h>
 #include <misc/errno.h>
 #include <misc/align.h>
@@ -329,7 +328,6 @@ static int load_elf_segments(pagetable_t pagetable, struct file *f,
 			}
 		}
 	}
-	return 0;
 	return 0;
 }
 
@@ -721,6 +719,12 @@ int64_t sys_execve(void)
 	return 0;
 }
 
+/*
+ * sys_wait4: wait for a child process to exit.
+ * Iteration over p->children is done without holding p->lock here;
+ * list removal of the sibling node is performed by free_proc() under
+ * p->parent->lock internally.
+ */
 int64_t sys_wait4(void)
 {
 	struct proc *p = thiscpu()->proc;
@@ -742,12 +746,10 @@ int64_t sys_wait4(void)
 					if (copyout(p->pagetable, status_va,
 						    &exit_code,
 						       sizeof(exit_code))) {
-						list_del(&child->sibling);
 						free_proc(child);
 						return -EFAULT;
 					}
 				}
-				list_del(&child->sibling);
 				free_proc(child);
 				// errorf("wait4: pid=%d returning child pid=%d",
 				//        p->pid, pid);
