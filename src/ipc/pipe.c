@@ -5,12 +5,13 @@
 #include <mm/kalloc.h>
 #include <misc/string.h>
 
-struct pipe *pipe_alloc(void)
+struct pipe *pipe_alloc(int flags)
 {
 	struct pipe *pi = kzalloc(sizeof(*pi));
 	if (!pi)
 		return NULL;
 	pi->lock = SPINLOCK_INITIALIZER("pipe");
+	pi->nonblock = (flags & O_NONBLOCK) ? true : false;
 	pi->rchan = &pi->rpos;
 	pi->wchan = &pi->wpos;
 	return pi;
@@ -25,6 +26,10 @@ ssize_t pipe_read(struct file *file, void *buf, size_t count, loff_t *pos)
 		if (pi->nwriters == 0) {
 			spinlock_release(&pi->lock);
 			return 0;
+		}
+		if (pi->nonblock) {
+			spinlock_release(&pi->lock);
+			return -EAGAIN;
 		}
 		sleep(pi->rchan, &pi->lock);
 		if (thiscpu()->proc->sig_pending)
@@ -62,6 +67,10 @@ ssize_t pipe_write(struct file *file, const void *buf, size_t count,
 			if (pi->nreaders == 0) {
 				spinlock_release(&pi->lock);
 				return -EPIPE;
+			}
+			if (pi->nonblock) {
+				spinlock_release(&pi->lock);
+				return -EAGAIN;
 			}
 			sleep(pi->wchan, &pi->lock);
 		}
