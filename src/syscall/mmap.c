@@ -3,6 +3,7 @@
 #include <task/sched.h>
 #include <mm/kalloc.h>
 #include <mm/pagetable.h>
+#include <mm/pm.h>
 #include <mm/vm.h>
 #include <mm/vma.h>
 #include <misc/string.h>
@@ -22,6 +23,9 @@
 #define PROT_READ        0x1
 #define PROT_WRITE       0x2
 #define PROT_EXEC        0x4
+
+#define MADV_NORMAL      0
+#define MADV_DONTNEED    4
 
 static int prot_to_pte(int prot)
 {
@@ -190,4 +194,37 @@ int64_t sys_mprotect(void)
 
 	sfence_vma();
 	return 0;
+}
+
+int64_t sys_madvise(void)
+{
+	struct proc *p = thiscpu()->proc;
+	uintptr_t start = arg_ptr(0);
+	size_t len = arg_size(1);
+	int advice = arg_int(2);
+
+	start = ALIGN_DOWN(start, PAGE_SIZE);
+	len = ALIGN_UP(len, PAGE_SIZE);
+
+	switch (advice) {
+	case MADV_NORMAL:
+		return 0;
+	case MADV_DONTNEED:
+		/* Free physical pages, clear PTEs, keep VMA */
+		for (uintptr_t va = start; va < start + len; va += PAGE_SIZE) {
+			pte_t *pte = va2pte(p->pagetable, va, false);
+			if (pte && (*pte & PTE_V)) {
+				uintptr_t pa = PTE2PA(*pte);
+				struct page *pg = addr2page((void *)pa);
+				int refs = pg ? page_ref_dec(pg) : 0;
+				if (refs == 0)
+					kfree_page((void *)pa);
+				*pte = 0;
+			}
+		}
+		sfence_vma();
+		return 0;
+	default:
+		return -EINVAL;
+	}
 }
