@@ -75,6 +75,7 @@ extern int64_t sys_times(void);
 extern int64_t sys_nanosleep(void);
 extern int64_t sys_mmap(void);
 extern int64_t sys_munmap(void);
+extern int64_t sys_mprotect(void);
 extern int64_t sys_dup(void);
 extern int64_t sys_dup2(void);
 extern int64_t sys_writev(void);
@@ -169,7 +170,7 @@ void syscall_dispatch(void)
 	/* memory */
 	case SYS_brk:      ret = sys_brk();    	break;
 	case SYS_mmap:     ret = sys_mmap();       break;
-	case SYS_mprotect: ret = stub_ok();     break;
+	case SYS_mprotect: ret = sys_mprotect();   break;
 	case SYS_madvise:  ret = stub_ok();     break;
 	case SYS_munmap:   ret = sys_munmap();         break;
 

@@ -9,6 +9,7 @@
 #include <misc/errno.h>
 #include <misc/align.h>
 #include <misc/log.h>
+#include <hal/riscv.h>
 #include <fs/file.h>
 #include <fs/vfs.h>
 #include <fs/fd_table.h>
@@ -17,6 +18,10 @@
 #define MAP_PRIVATE      0x02
 #define MAP_FIXED        0x10
 #define MAP_ANONYMOUS    0x20
+
+#define PROT_READ        0x1
+#define PROT_WRITE       0x2
+#define PROT_EXEC        0x4
 
 static int prot_to_pte(int prot)
 {
@@ -123,5 +128,66 @@ int64_t sys_munmap(void)
 	size_t npages = (length + PAGE_SIZE - 1) / PAGE_SIZE;
 	unmappages(p->pagetable, start, npages);
 	vma_remove(p, start, npages * PAGE_SIZE);
+	return 0;
+}
+
+int64_t sys_mprotect(void)
+{
+	struct proc *p = thiscpu()->proc;
+	uintptr_t start = arg_ptr(0);
+	size_t len = arg_size(1);
+	int prot = arg_int(2);
+
+	if (!PAGE_ALIGNED(start))
+		return -EINVAL;
+	if (len == 0)
+		return 0;
+
+	uintptr_t end;
+	if (__builtin_add_overflow(start, len, &end))
+		return -ENOMEM;
+
+	start = PAGE_ALIGN_DOWN(start);
+	end = PAGE_ALIGN_UP(end);
+
+	if (end > USER_TOP)
+		return -ENOMEM;
+
+	int flags = PTE_U | PTE_V;
+	if (prot & PROT_READ)  flags |= PTE_R;
+	if (prot & PROT_WRITE) flags |= PTE_W;
+	if (prot & PROT_EXEC)  flags |= PTE_X;
+
+	bool found = false;
+	struct list_head *pos;
+	list_for_each(pos, &p->vma) {
+		struct vma *v = list_entry(pos, struct vma, list);
+		uintptr_t vstart = v->start;
+		uintptr_t vend = v->start + v->length;
+
+		if (vstart >= end || vend <= start)
+			continue;
+
+		found = true;
+
+		uintptr_t va_start = (vstart > start) ? vstart : start;
+		uintptr_t va_end = (vend < end) ? vend : end;
+
+		for (uintptr_t va = va_start; va < va_end; va += PAGE_SIZE) {
+			pte_t *pte = va2pte(p->pagetable, va, false);
+			if (pte && (*pte & PTE_V)) {
+				*pte = (*pte & ~(PTE_R | PTE_W | PTE_X)) |
+				       (flags & (PTE_R | PTE_W | PTE_X));
+			}
+		}
+
+		if (vstart >= start && vend <= end)
+			v->perm = flags;
+	}
+
+	if (!found)
+		return -ENOMEM;
+
+	sfence_vma();
 	return 0;
 }
