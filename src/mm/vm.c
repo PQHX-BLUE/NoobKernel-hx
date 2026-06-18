@@ -1,6 +1,11 @@
 #include <misc/log.h>
+#include <misc/string.h>
 #include <mm/pagetable.h>
 #include <mm/vm.h>
+#include <mm/kalloc.h>
+#include <mm/vma.h>
+#include <trap/trap.h>
+#include <ipc/signal.h>
 
 extern char s_text[];
 extern char e_text[];
@@ -70,13 +75,66 @@ void kvminit()
 		panic("mapping kernel trampoline");
 	}
 
+	// 信号返回跳板页
+	void *sigpage = kzalloc_page();
+	if (!sigpage)
+		panic("kvminit: no mem for signal trampoline");
+	*(u32 *)sigpage = 0x00000073;
+	if (kmappages(kpagetable, SIGNAL_TRAMPOLINE, (uintptr_t)sigpage, 1,
+		      PTE_R | PTE_X | PTE_G)) {
+		panic("mapping signal trampoline");
+	}
+
 	// 剩余内存
 	if (kmappages(kpagetable, KVM(ekernel), (uintptr_t)ekernel,
 		      (PM_END - (uintptr_t)ekernel) / PAGE_SIZE, PTE_R | PTE_W)) {
-		panic("mapping remeaing memory");
+		panic("mapping remaining memory");
 	}
 
 	w_satp(MAKE_SATP(kpagetable));
 	sfence_vma();
 	infof("enable pageing at %p", r_satp());
+}
+
+int do_page_fault(struct proc *p, uintptr_t faddr, int cause)
+{
+	if (!p || faddr >= USER_TOP)
+		return -1;
+
+	/* find the VMA covering this address */
+	struct vma *v = vma_find(p, faddr);
+	if (!v)
+		return -1;
+
+	/* check permissions */
+	int need_perm;
+	if (cause == LoadPageFault || cause == InstructionPageFault)
+		need_perm = PTE_R;
+	else if (cause == StorePageFault)
+		need_perm = PTE_W;
+	else
+		return -1;
+
+	if (!(v->perm & need_perm))
+		return -1;
+
+	/* allocate a zero-filled page and map it */
+	uintptr_t va = ALIGN_DOWN(faddr, PAGE_SIZE);
+	void *page = kzalloc_page();
+	if (!page)
+		return -1;
+
+	int pte_flags = PTE_R | PTE_U | PTE_V | PTE_M;
+	if (v->perm & PTE_W)
+		pte_flags |= PTE_W;
+	if (v->perm & PTE_X)
+		pte_flags |= PTE_X;
+
+	if (mappages(p->pagetable, va, (uintptr_t)page, 1, pte_flags) < 0) {
+		kfree_page(page);
+		return -1;
+	}
+
+	memset(page, 0, PAGE_SIZE);
+	return 0;
 }

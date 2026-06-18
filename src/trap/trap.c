@@ -167,32 +167,41 @@ void usertrap(void)
 		case LoadPageFault:
 		case StorePageFault: {
 			uintptr_t faddr = arch_fault_addr_read();
-			/* try to read PTE at fault address from kernel side */
-			pte_t *pte = va2pte(p->pagetable, faddr, false);
-			if (pte && (*pte & PTE_V)) {
-				panic("user %s page fault at %p, stval=%p "
-				      "PTE=%p flags=%c%c%c%c%c",
-				      cause == LoadPageFault ? "LOAD" : "STORE",
-				      p->tf->epc, faddr, *pte,
-				      (*pte & PTE_R) ? 'R' : '-',
-				      (*pte & PTE_W) ? 'W' : '-',
-				      (*pte & PTE_X) ? 'X' : '-',
-				      (*pte & PTE_U) ? 'U' : '-',
-				      (*pte & PTE_M) ? 'M' : '-');
-			} else if (pte) {
-				panic("user %s page fault at %p, stval=%p "
-				      "PTE=%p (no V flag)",
-				      cause == LoadPageFault ? "LOAD" : "STORE",
-				      p->tf->epc, faddr, *pte);
-			} else {
-				panic("user %s page fault at %p, stval=%p "
-				      "(no PTE — intermediate table missing)",
-				      cause == LoadPageFault ? "LOAD" : "STORE",
-				      p->tf->epc, faddr);
+			if (do_page_fault(p, faddr, cause) < 0) {
+				p->sig_pending |= (1ULL << SIGSEGV);
+				/* diagnostic: read PTE on failure */
+				pte_t *pte = va2pte(p->pagetable, faddr, false);
+				if (pte && (*pte & PTE_V)) {
+					warnf("user %s page fault at %p, stval=%p "
+					      "PTE=%p flags=%c%c%c%c%c",
+					      cause == LoadPageFault ? "LOAD" : "STORE",
+					      p->tf->epc, faddr, *pte,
+					      (*pte & PTE_R) ? 'R' : '-',
+					      (*pte & PTE_W) ? 'W' : '-',
+					      (*pte & PTE_X) ? 'X' : '-',
+					      (*pte & PTE_U) ? 'U' : '-',
+					      (*pte & PTE_M) ? 'M' : '-');
+				} else if (pte) {
+					warnf("user %s page fault at %p, stval=%p "
+					      "PTE=%p (no V flag)",
+					      cause == LoadPageFault ? "LOAD" : "STORE",
+					      p->tf->epc, faddr, *pte);
+				} else {
+					warnf("user %s page fault at %p, stval=%p "
+					      "(no PTE)",
+					      cause == LoadPageFault ? "LOAD" : "STORE",
+					      p->tf->epc, faddr);
+				}
 			}
+			break;
 		}
-		case InstructionPageFault:
-			panic("user instruction page fault at %p", p->tf->epc);
+		case InstructionPageFault: {
+			uintptr_t faddr = arch_fault_addr_read();
+			if (do_page_fault(p, faddr, cause) < 0) {
+				p->sig_pending |= (1ULL << SIGSEGV);
+			}
+			break;
+		}
 		case Breakpoint:
 			kthread_exit(0);
 			break;

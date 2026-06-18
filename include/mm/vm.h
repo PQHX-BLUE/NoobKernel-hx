@@ -12,5 +12,12 @@
 #define TRAMPOLINE (VM_END - PAGE_SIZE)
 // 中断状态保存页
 #define TRAPFRAME (TRAMPOLINE - PAGE_SIZE)
+// 信号返回跳板页
+#define SIGNAL_TRAMPOLINE (TRAPFRAME - PAGE_SIZE)
 
 void kvminit();
+uintptr_t va2pa(pagetable_t pagetable, uintptr_t va);
+struct proc;
+int do_page_fault(struct proc *p, uintptr_t faddr, int cause);
+
+extern pagetable_t kpagetable;
