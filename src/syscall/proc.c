@@ -848,9 +848,35 @@ void sys_exit(void)
 	kthread_exit(status);
 }
 
+void sys_exit_group(void)
+{
+	int exit_code = arg_int(0);
+	struct proc *p = thiscpu()->proc;
+	pid_t tgid = p->tgid;
+
+	/* Kill all threads in the same thread group */
+	spinlock_acquire(&proc_list_lock);
+	struct list_head *pos;
+	list_for_each(pos, &proc_list) {
+		struct proc *t = list_entry(pos, struct proc, proc_list);
+		if (t != p && t->tgid == tgid && t->state != PROC_ZOMBIE && t->state != PROC_UNUSED) {
+			spinlock_acquire(&t->lock);
+			t->sig_pending |= (1ULL << SIGKILL);
+			if (t->state == PROC_SLEEPING) {
+				t->state = PROC_RUNNABLE;
+				enqueue_proc(r_tp(), t);
+			}
+			spinlock_release(&t->lock);
+		}
+	}
+	spinlock_release(&proc_list_lock);
+
+	kthread_exit(exit_code);
+}
+
 int64_t sys_getpid(void)
 {
-	return thiscpu()->proc->pid;
+	return thiscpu()->proc->tgid;
 }
 
 int64_t sys_getppid(void)
