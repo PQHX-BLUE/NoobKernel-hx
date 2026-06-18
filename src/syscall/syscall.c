@@ -78,6 +78,7 @@ extern int64_t sys_munmap(void);
 extern int64_t sys_dup(void);
 extern int64_t sys_dup2(void);
 extern int64_t sys_writev(void);
+extern int64_t sys_futex(void);
 
 void sys_shutdown(void)
 {
@@ -181,6 +182,7 @@ void syscall_dispatch(void)
 		tf->epc += 4;
 		return;
 	case SYS_uname:        ret = sys_uname(); break;
+	case SYS_futex:        ret = sys_futex(); break;
 
 	/* custom */
 	case SYS_shutdown:

@@ -61,6 +61,7 @@
 #define SYS_mmap          222
 #define SYS_mprotect      226
 #define SYS_madvise       233
+#define SYS_futex         98
 
 /* custom NoobKernel extension */
 #define SYS_shutdown      500
