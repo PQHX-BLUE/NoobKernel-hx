@@ -27,6 +27,7 @@
  */
 #include <mm/buddy.h>
 #include <syscall/syscall.h>
+#include <hal/riscv.h>
 #include <hal/timer.h>
 #include <hal/uart.h>
 #include <trap/trap.h>
@@ -100,14 +101,14 @@ int64_t sys_clone(void)
 	strncpy(np->comm, p->comm, sizeof(np->comm));
 	np->lock = SPINLOCK_INITIALIZER(np->comm);
 
-	np->kstack = buddy_alloc(PAGE_SIZE * 4);
+	np->kstack = buddy_alloc(PAGE_SIZE * 5); /* 4 stack + 1 guard */
 	if (!np->kstack) {
 		free_proc(np);
 		return -ENOMEM;
 	}
-	/* stack overflow guard: magic at bottom of kstack */
-	*(u32 *)np->kstack = 0xDEADBEEF;
-	*(u32 *)((u8 *)np->kstack + 4) = 0xDEADBEEF;
+	/* Guard page at bottom; real stack starts at offset PAGE_SIZE. */
+	*(u32 *)((u8 *)np->kstack + PAGE_SIZE) = 0xDEADBEEF;
+	*(u32 *)((u8 *)np->kstack + PAGE_SIZE + 4) = 0xDEADBEEF;
 	np->ctx.gp = (uintptr_t)&np->ktf;
 	np->ctx.sstatus = SSTATUS_SIE;
 	np->ctx.ra = (uintptr_t)usertrapret;
@@ -195,7 +196,7 @@ int64_t sys_clone(void)
 	if (flags & CLONE_SETTLS)
 		np->tf->tp = tls;
 
-	u64 stack_top = (u64)np->kstack + KSTACK_SIZE;
+	u64 stack_top = (u64)np->kstack + PAGE_SIZE + KSTACK_SIZE;
 	stack_top &= ~0xFULL;
 	np->ctx.sp = stack_top;
 
@@ -404,15 +405,15 @@ static int load_elf_segments(pagetable_t pagetable, struct file *f,
  * setup_arg_pages — ensure user stack pages are mapped.
  * Linux 5.10: setup_arg_pages(bprm, ...) in fs/exec.c
  */
-static int setup_arg_pages(pagetable_t pagetable)
+static int setup_arg_pages(pagetable_t pagetable, uintptr_t stack_top)
 {
 	/*
-	 * Map the user stack: USER_TOP - USTACK_SIZE  →  USER_TOP.
-	 * Also ensure the initial stack frame page (USER_TOP - PAGE_SIZE)
+	 * Map the user stack: stack_top - USTACK_SIZE  →  stack_top.
+	 * Also ensure the initial stack frame page (stack_top - PAGE_SIZE)
 	 * and one growth page below it are covered.
 	 */
-	uintptr_t base = USER_TOP - USTACK_SIZE;
-	uintptr_t init_page = PAGE_ALIGN_DOWN(USER_TOP - PAGE_SIZE);
+	uintptr_t base = stack_top - USTACK_SIZE;
+	uintptr_t init_page = PAGE_ALIGN_DOWN(stack_top - PAGE_SIZE);
 	if (init_page < base)
 		base = init_page;
 	/* one more page below sp for stack growth */
@@ -420,7 +421,7 @@ static int setup_arg_pages(pagetable_t pagetable)
 		base = init_page - PAGE_SIZE;
 
 	int perm = PTE_R | PTE_W | PTE_U | PTE_V | PTE_M;
-	for (uintptr_t va = base; va < USER_TOP; va += PAGE_SIZE) {
+	for (uintptr_t va = base; va < stack_top; va += PAGE_SIZE) {
 		pte_t *pte = va2pte(pagetable, va, false);
 		if (pte && (*pte & PTE_M))
 			continue;
@@ -454,12 +455,12 @@ static uintptr_t create_elf_tables(pagetable_t pagetable,
 				   int argc, u8 argv_saved[][128],
 				   int envc, u8 envp_saved[][128],
 				   struct elf_info *info, uintptr_t interp_base,
-				   const char *path)
+				   const char *path, uintptr_t stack_top)
 {
 	/* allocate a full page for stack construction */
 	u8 *kbuf = kzalloc_page();
 	if (!kbuf)
-		return USER_TOP;
+		return stack_top;
 
 	u8 *p = kbuf + PAGE_SIZE;	/* build top-down */
 	u8 *buf_end = kbuf + PAGE_SIZE;
@@ -510,13 +511,13 @@ static uintptr_t create_elf_tables(pagetable_t pagetable,
 	size_t table_bytes = table_slots * 8;
 
 	/*
-	 * Place stack image one page below USER_TOP so that:
+	 * Place stack image one page below stack_top so that:
 	 *  - stack data lands in the top page of mapped region
 	 *  - musl has room to grow the stack downward
 	 * setup_arg_pages maps 8 pages (USTACK_SIZE), so sp is
 	 * safely within the mapped range.
 	 */
-	uintptr_t sp = USER_TOP - PAGE_SIZE;
+	uintptr_t sp = stack_top - PAGE_SIZE;
 	sp &= ~0xFULL;	/* 16-byte align */
 
 	/* offset from sp to start of pointer table */
@@ -728,7 +729,10 @@ int64_t sys_execve(void)
 	}
 
 	/* ── 7. setup_arg_pages (Linux 5.10 style) ── */
-	if (setup_arg_pages(p->pagetable) < 0)
+	/* Simple ASLR: randomize user stack top by up to 32 KB. */
+	uint64_t rand_stack = (r_time() & 0x7FFF) & ~0xFULL;
+	uintptr_t stack_top = USER_TOP - rand_stack;
+	if (setup_arg_pages(p->pagetable, stack_top) < 0)
 		return -ENOMEM;
 
 
@@ -736,7 +740,7 @@ int64_t sys_execve(void)
 	uintptr_t sp = create_elf_tables(p->pagetable,
 					 argc, argv_saved,
 					 envc, envp_saved,
-					 &info, interp_base, path);
+					 &info, interp_base, path, stack_top);
 
 	/* ── 9. set trapframe for user-space entry ── */
 	p->tf->epc = (interp_base && info.has_interp) ? info.interp_entry
@@ -754,11 +758,11 @@ int64_t sys_execve(void)
 			vma_insert(p, load_vma);
 	}
 	{
-		/* Stack VMA: USER_TOP - USTACK_SIZE .. USER_TOP.
+		/* Stack VMA: stack_top - USTACK_SIZE .. stack_top.
 		 * One unmapped guard page lives right below the VMA start.
 		 * stack_limit is the absolute floor (8 MB max stack). */
 		struct vma *stack_vma = vma_create(
-		    USER_TOP - USTACK_SIZE, USTACK_SIZE,
+		    stack_top - USTACK_SIZE, USTACK_SIZE,
 		    PTE_R | PTE_W, VMA_STACK);
 		if (stack_vma)
 			vma_insert(p, stack_vma);

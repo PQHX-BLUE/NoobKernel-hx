@@ -36,15 +36,22 @@ static int prot_to_pte(int prot)
 	return pte;
 }
 
-static uintptr_t mmap_next = 0x10000000;
+static uintptr_t mmap_base = 0;
 
 static uintptr_t __attribute__((noinline))
 find_free_addr(struct proc *p, size_t size)
 {
-	uintptr_t va = mmap_next;
-	mmap_next += PAGE_ALIGN_UP(size);
-	if (mmap_next > USER_TOP)
-		mmap_next = 0x10000000;
+	/* Simple ASLR: randomize mmap base once using timer entropy. */
+	if (mmap_base == 0) {
+		uint64_t rand = r_time() & 0xFFFFF; /* ~1 MB range */
+		rand = ALIGN_DOWN(rand, PAGE_SIZE);
+		mmap_base = 0x10000000 + rand;
+	}
+
+	uintptr_t va = mmap_base;
+	mmap_base += PAGE_ALIGN_UP(size);
+	if (mmap_base > USER_TOP)
+		mmap_base = 0x10000000;
 	return va;
 }
 
