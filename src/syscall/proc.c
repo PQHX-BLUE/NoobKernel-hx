@@ -959,10 +959,21 @@ int64_t sys_nanosleep(void)
 	INIT_LIST_HEAD(&t->list);
 
 	p->sleep_tmr = t;
+	/*
+	 * Set chan and state BEFORE add_sleep_timer() to close the race:
+	 * between add_sleep_timer() releasing sleep_timer_lock and sleep()
+	 * setting p->chan, a timer interrupt can fire check_sleep_timers()
+	 * which calls wakeup(p), but wakeup requires p->chan == p.
+	 * Setting them early makes the wakeup match.
+	 */
+	p->chan = p;
+	p->state = PROC_SLEEPING;
 	add_sleep_timer(t);
 
-	sleep(p, NULL);
+	/* state already set; just yield (no lock to release) */
+	sched_yield();
 
+	p->chan = NULL;
 	p->sleep_tmr = NULL;
 
 	if (rem_va) {
