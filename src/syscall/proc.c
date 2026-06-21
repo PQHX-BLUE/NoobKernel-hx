@@ -182,6 +182,8 @@ int64_t sys_clone(void)
 	list_add_tail(&np->sibling, &p->children);
 	spinlock_release(&p->lock);
 
+	if (np->pwd)
+		dentry_put(np->pwd);   /* 释放 alloc_proc 获取的根 dentry */
 	np->pwd = p->pwd;
 	if (np->pwd)
 		dentry_get(np->pwd);
@@ -751,10 +753,15 @@ int64_t sys_wait4(void)
 						    &exit_code,
 						       sizeof(exit_code))) {
 						list_del(&child->sibling);
+						child->parent = NULL;
+						free_proc(child);
 						return -EFAULT;
 					}
 				}
+				/* 从子进程链表摘除并释放僵尸资源 */
 				list_del(&child->sibling);
+				child->parent = NULL;
+				free_proc(child);
 				// errorf("wait4: pid=%d returning child pid=%d",
 				//        p->pid, pid);
 				return pid;
@@ -805,7 +812,7 @@ void sys_exit(void)
 
 int64_t sys_getpid(void)
 {
-	return thiscpu()->proc->pid;
+	return thiscpu()->proc->tgid;
 }
 
 int64_t sys_getppid(void)
