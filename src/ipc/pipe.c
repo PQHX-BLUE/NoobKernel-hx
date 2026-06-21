@@ -47,6 +47,7 @@ ssize_t pipe_read(struct file *file, void *buf, size_t count, loff_t *pos)
 	for (size_t i = 0; i < n; i++)
 		((char *)buf)[i] = pi->buf[(pi->rpos + i) % PIPE_SIZE];
 	pi->rpos += n;
+	wakeup(pi->wchan);
 
 	spinlock_release(&pi->lock);
 	return n;
