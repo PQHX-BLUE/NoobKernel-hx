@@ -1,12 +1,10 @@
 #include <fs/inode.h>
-#include <fs/file.h>
 #include <fs/super.h>
 #include <misc/log.h>
 #include <misc/errno.h>
 #include <misc/complier.h>
 #include <misc/hashtable.h>
 #include <mm/slab.h>
-#include <mm/kalloc.h>
 #include <sync/spinlock.h>
 
 static struct kmem_cache inode_cache;
@@ -58,12 +56,7 @@ struct inode *inode_alloc(struct super_block *sb)
 	inode->i_sb = sb;
 	inode->i_op = NULL;
 	inode->i_fop = NULL;
-	inode->i_mapping = kzalloc(sizeof(struct address_space));
-	if (inode->i_mapping) {
-		INIT_LIST_HEAD(&inode->i_mapping->pages);
-		inode->i_mapping->lock = SPINLOCK_INITIALIZER("mapping");
-		inode->i_mapping->host = inode;
-	}
+	inode->i_mapping = NULL;
 	inode->i_private = NULL;
 
 	INIT_LIST_HEAD(&inode->i_list);
@@ -75,22 +68,10 @@ struct inode *inode_alloc(struct super_block *sb)
 	if (sb && sb->s_op && sb->s_op->alloc_inode) {
 		struct inode *alloced = sb->s_op->alloc_inode(sb);
 		if (IS_ERR(alloced)) {
-			if (inode->i_mapping)
-				kfree(inode->i_mapping);
 			kmem_cache_free(inode);
 			return alloced;
 		}
 		if (alloced) {
-			/* Transfer i_mapping to the fs-specific inode
-			 * if it doesn't have one, so that page cache
-			 * always has an address_space to work with.
-			 */
-			if (!alloced->i_mapping) {
-				alloced->i_mapping = inode->i_mapping;
-				inode->i_mapping = NULL;
-			} else {
-				kfree(inode->i_mapping);
-			}
 			kmem_cache_free(inode);
 			return alloced;
 		}
@@ -105,22 +86,17 @@ void inode_free(struct inode *inode)
 		return;
 	}
 
-	spinlock_acquire(&inode_state.lock);
-	hashtable_delete(&inode_state.ht, (void *)inode->i_ino);
-	list_del(&inode->i_list);
-	inode_state.count--;
-	spinlock_release(&inode_state.lock);
-
-	if (inode->i_mapping) {
-		kfree(inode->i_mapping);
-		inode->i_mapping = NULL;
-	}
-
 	if (inode->i_sb && inode->i_sb->s_op &&
 	    inode->i_sb->s_op->destroy_inode) {
 		inode->i_sb->s_op->destroy_inode(inode);
 		return;
 	}
+
+	spinlock_acquire(&inode_state.lock);
+	hashtable_delete(&inode_state.ht, (void *)inode->i_ino);
+	list_del(&inode->i_list);
+	inode_state.count--;
+	spinlock_release(&inode_state.lock);
 
 	kmem_cache_free(inode);
 }
@@ -146,6 +122,20 @@ struct inode *inode_get(struct super_block *sb, ino_t ino)
 	inode->i_ino = ino;
 
 	spinlock_acquire(&inode_state.lock);
+	struct inode *existing = hashtable_lookup(&inode_state.ht, (void *)ino);
+	if (existing) {
+		existing->i_refcnt++;
+		spinlock_release(&inode_state.lock);
+		/* discard the freshly-allocated inode: never inserted,
+		 * so free directly without hashtable_delete/list_del */
+		if (inode->i_sb && inode->i_sb->s_op &&
+		    inode->i_sb->s_op->destroy_inode) {
+			inode->i_sb->s_op->destroy_inode(inode);
+		} else {
+			kmem_cache_free(inode);
+		}
+		return existing;
+	}
 	hashtable_insert(&inode_state.ht, (void *)ino, inode);
 	list_add(&inode->i_list, &inode_state.inode_list);
 	inode_state.count++;
