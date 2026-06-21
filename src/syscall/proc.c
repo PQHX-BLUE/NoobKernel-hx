@@ -27,8 +27,6 @@
  */
 #include <mm/buddy.h>
 #include <syscall/syscall.h>
-#include <hal/riscv.h>
-#include <hal/timer.h>
 #include <hal/uart.h>
 #include <trap/trap.h>
 #include <task/proc.h>
@@ -41,6 +39,7 @@
 #include <mm/pm.h>
 #include <misc/string.h>
 #include <misc/log.h>
+#include <misc/log.h>
 #include <misc/elf.h>
 #include <misc/errno.h>
 #include <misc/align.h>
@@ -48,6 +47,7 @@
 #include <fs/fd_table.h>
 #include <fs/file.h>
 #include <sync/spinlock.h>
+#include <misc/cputime.h>
 #include <ipc/signal.h>
 #include <fs/dentry.h>
 #include <fs/namei.h>
@@ -61,21 +61,26 @@ static int uvmcopy(pagetable_t old, pagetable_t new, uintptr_t start,
 			continue;
 
 		uintptr_t pa = PTE2PA(*pte);
-		struct page *pg = addr2page((void *)pa);
-		if (!pg)
+		int perm = PTE_FLAGS(*pte) & ~PTE_M;
+
+		/* COW: if page is writable, make it read-only in both
+		 * parent and child. Increment page->refs to track sharing. */
+		if (perm & PTE_W) {
+			perm &= ~PTE_W;		    /* child gets read-only */
+			*pte &= ~((u64)PTE_W);	    /* parent also read-only */
+			struct page *pg = addr2page((void *)pa);
+			pg->refs++;
+		} else {
+			struct page *pg = addr2page((void *)pa);
+			pg->refs++;
+		}
+
+		/* Map same physical page in child (read-only) */
+		if (mappages(new, va, pa, 1, perm | PTE_M | PTE_V)) {
+			struct page *pg = addr2page((void *)pa);
+			pg->refs--;
 			return -ENOMEM;
-
-		/* COW: share page read-only, keep R|X|U|V, drop W, add M */
-		uint64_t new_flags = (*pte & (PTE_R | PTE_X | PTE_U | PTE_V)) & ~PTE_W;
-
-		if (mappages(new, va, pa, 1, new_flags | PTE_M) < 0)
-			return -ENOMEM;
-
-		/* Clear write on parent page too */
-		*pte &= ~PTE_W;
-
-		/* Both parent and child hold a reference */
-		page_ref_inc(pg);
+		}
 	}
 	return 0;
 }
@@ -84,31 +89,25 @@ int64_t sys_clone(void)
 {
 	struct proc *p = thiscpu()->proc;
 	int flags = arg_int(0);
-	uintptr_t child_stack = arg_ptr(1);
-	uintptr_t parent_tidp = arg_ptr(3);
 	uintptr_t child_tidp = arg_ptr(4);
-	uintptr_t tls = arg_ptr(5);
 
 	struct proc *np = alloc_proc();
 	if (!np)
 		return -ENOMEM;
 
 	np->pid = alloc_pid();
-	if (flags & CLONE_THREAD)
-		np->tgid = p->tgid;		/* same thread group */
-	else
-		np->tgid = np->pid;		/* new process group */
+	np->tgid = p->tgid;
 	strncpy(np->comm, p->comm, sizeof(np->comm));
 	np->lock = SPINLOCK_INITIALIZER(np->comm);
 
-	np->kstack = buddy_alloc(PAGE_SIZE * 5); /* 4 stack + 1 guard */
+	np->kstack = buddy_alloc(PAGE_SIZE * 4);
 	if (!np->kstack) {
 		free_proc(np);
 		return -ENOMEM;
 	}
-	/* Guard page at bottom; real stack starts at offset PAGE_SIZE. */
-	*(u32 *)((u8 *)np->kstack + PAGE_SIZE) = 0xDEADBEEF;
-	*(u32 *)((u8 *)np->kstack + PAGE_SIZE + 4) = 0xDEADBEEF;
+	/* stack overflow guard: magic at bottom of kstack */
+	*(u32 *)np->kstack = 0xDEADBEEF;
+	*(u32 *)((u8 *)np->kstack + 4) = 0xDEADBEEF;
 	np->ctx.gp = (uintptr_t)&np->ktf;
 	np->ctx.sstatus = SSTATUS_SIE;
 	np->ctx.ra = (uintptr_t)usertrapret;
@@ -119,52 +118,23 @@ int64_t sys_clone(void)
 		return -ENOMEM;
 	}
 
-	if (flags & CLONE_VM) {
-		/* share pagetable with parent (threads in same address space) */
-		pagetable_destroy(np->pagetable);
-		np->pagetable = p->pagetable;
-	} else {
-		/* full fork: copy parent's user memory */
-		if (uvmcopy(p->pagetable, np->pagetable, 0, USER_TOP)) {
-			free_proc(np);
-			return -ENOMEM;
-		}
+	if (uvmcopy(p->pagetable, np->pagetable, 0, USER_TOP)) {
+		free_proc(np);
+		return -ENOMEM;
+	}
 
-		/* Duplicate parent's VMAs for the child so COW faults
-		 * have valid VMA permission checks. */
-		{
-			struct list_head *vpos;
-			list_for_each(vpos, &p->vma) {
-				struct vma *pvma = list_entry(vpos, struct vma, list);
-				struct vma *cvma = vma_create(pvma->start, pvma->length,
-								pvma->perm, pvma->type);
-				if (!cvma) {
-					free_proc(np);
-					return -ENOMEM;
-				}
-				if (vma_insert(np, cvma) < 0) {
-					kfree(cvma);
-					free_proc(np);
-					return -ENOMEM;
-				}
-			}
-		}
+	uintptr_t tramp_pa = walkaddr(kpagetable, TRAMPOLINE);
+	if (mappages(np->pagetable, TRAMPOLINE, tramp_pa, 1,
+		     PTE_R | PTE_X | PTE_V)) {
+		free_proc(np);
+		return -ENOMEM;
+	}
 
-		np->stack_limit = p->stack_limit;
-
-		uintptr_t tramp_pa = walkaddr(kpagetable, TRAMPOLINE);
-		if (mappages(np->pagetable, TRAMPOLINE, tramp_pa, 1,
-			     PTE_R | PTE_X | PTE_V)) {
-			free_proc(np);
-			return -ENOMEM;
-		}
-
-		uintptr_t sigtramp_pa = walkaddr(kpagetable, SIGNAL_TRAMPOLINE);
-		if (mappages(np->pagetable, SIGNAL_TRAMPOLINE, sigtramp_pa, 1,
-			     PTE_R | PTE_X | PTE_U | PTE_V)) {
-			free_proc(np);
-			return -ENOMEM;
-		}
+	uintptr_t sigtramp_pa = walkaddr(kpagetable, SIGNAL_TRAMPOLINE);
+	if (mappages(np->pagetable, SIGNAL_TRAMPOLINE, sigtramp_pa, 1,
+		     PTE_R | PTE_X | PTE_U | PTE_V)) {
+		free_proc(np);
+		return -ENOMEM;
 	}
 
 	for (int i = 0; i < NSIG; i++)
@@ -179,38 +149,32 @@ int64_t sys_clone(void)
 		return -ENOMEM;
 	}
 	memcpy(ntf, p->tf, sizeof(struct trapframe));
+	// errorf("TRAPFRAME: pid=%d tf_pa=%p (cloned from pid=%d)",
+	//        np->pid, ntf, p->pid);
 
 	uintptr_t ntf_pa = (uintptr_t)ntf;
 	if (mappages(np->pagetable, TRAPFRAME, ntf_pa, 1,
 		     PTE_R | PTE_W | PTE_V)) {
-		np->tf = ntf;	/* ensure free_proc can find and free it */
+		kfree_page(ntf);
 		free_proc(np);
 		return -ENOMEM;
 	}
 	np->tf = ntf;
+	uintptr_t child_stack = arg_ptr(1);
 	if (child_stack)
 		np->tf->sp = child_stack;
 	np->tf->a0 = 0;
 	np->tf->epc += 4;
 
-	if (flags & CLONE_SETTLS)
-		np->tf->tp = tls;
-
-	u64 stack_top = (u64)np->kstack + PAGE_SIZE + KSTACK_SIZE;
+	u64 stack_top = (u64)np->kstack + KSTACK_SIZE;
 	stack_top &= ~0xFULL;
 	np->ctx.sp = stack_top;
 
 	fd_table_free(np->fd_table);
-	np->fd_table = NULL;
-	if (flags & CLONE_FILES) {
-		/* share fd table with parent */
-		np->fd_table = p->fd_table;
-	} else {
-		np->fd_table = fd_table_dup(p->fd_table);
-		if (!np->fd_table) {
-			free_proc(np);
-			return -ENOMEM;
-		}
+	np->fd_table = fd_table_dup(p->fd_table);
+	if (!np->fd_table) {
+		free_proc(np);
+		return -ENOMEM;
 	}
 
 	spinlock_acquire(&p->lock);
@@ -218,8 +182,6 @@ int64_t sys_clone(void)
 	list_add_tail(&np->sibling, &p->children);
 	spinlock_release(&p->lock);
 
-	if (np->pwd)
-		dentry_put(np->pwd);	// release root dentry acquired by alloc_proc
 	np->pwd = p->pwd;
 	if (np->pwd)
 		dentry_get(np->pwd);
@@ -228,15 +190,10 @@ int64_t sys_clone(void)
 	enqueue_proc(r_tp(), np);
 
 
-	if (flags & CLONE_CHILD_SETTID) {
+	if (flags & 0x01000000) { /* CLONE_CHILD_SETTID */
 		np->child_tidp = child_tidp;
 		int pid = np->pid;
 		copyout(np->pagetable, child_tidp, &pid, sizeof(pid));
-	}
-
-	if (flags & CLONE_PARENT_SETTID) {
-		int pid = np->pid;
-		copyout(np->pagetable, parent_tidp, &pid, sizeof(pid));
 	}
 
 	return np->pid;
@@ -381,6 +338,7 @@ static int load_elf_segments(pagetable_t pagetable, struct file *f,
 		}
 	}
 	return 0;
+	return 0;
 }
 
 /* ── Linux 5.10 style aux vector entries ── */
@@ -405,15 +363,15 @@ static int load_elf_segments(pagetable_t pagetable, struct file *f,
  * setup_arg_pages — ensure user stack pages are mapped.
  * Linux 5.10: setup_arg_pages(bprm, ...) in fs/exec.c
  */
-static int setup_arg_pages(pagetable_t pagetable, uintptr_t stack_top)
+static int setup_arg_pages(pagetable_t pagetable)
 {
 	/*
-	 * Map the user stack: stack_top - USTACK_SIZE  →  stack_top.
-	 * Also ensure the initial stack frame page (stack_top - PAGE_SIZE)
+	 * Map the user stack: USER_TOP - USTACK_SIZE  →  USER_TOP.
+	 * Also ensure the initial stack frame page (USER_TOP - PAGE_SIZE)
 	 * and one growth page below it are covered.
 	 */
-	uintptr_t base = stack_top - USTACK_SIZE;
-	uintptr_t init_page = PAGE_ALIGN_DOWN(stack_top - PAGE_SIZE);
+	uintptr_t base = USER_TOP - USTACK_SIZE;
+	uintptr_t init_page = PAGE_ALIGN_DOWN(USER_TOP - PAGE_SIZE);
 	if (init_page < base)
 		base = init_page;
 	/* one more page below sp for stack growth */
@@ -421,7 +379,7 @@ static int setup_arg_pages(pagetable_t pagetable, uintptr_t stack_top)
 		base = init_page - PAGE_SIZE;
 
 	int perm = PTE_R | PTE_W | PTE_U | PTE_V | PTE_M;
-	for (uintptr_t va = base; va < stack_top; va += PAGE_SIZE) {
+	for (uintptr_t va = base; va < USER_TOP; va += PAGE_SIZE) {
 		pte_t *pte = va2pte(pagetable, va, false);
 		if (pte && (*pte & PTE_M))
 			continue;
@@ -455,12 +413,12 @@ static uintptr_t create_elf_tables(pagetable_t pagetable,
 				   int argc, u8 argv_saved[][128],
 				   int envc, u8 envp_saved[][128],
 				   struct elf_info *info, uintptr_t interp_base,
-				   const char *path, uintptr_t stack_top)
+				   const char *path)
 {
 	/* allocate a full page for stack construction */
 	u8 *kbuf = kzalloc_page();
 	if (!kbuf)
-		return stack_top;
+		return USER_TOP;
 
 	u8 *p = kbuf + PAGE_SIZE;	/* build top-down */
 	u8 *buf_end = kbuf + PAGE_SIZE;
@@ -511,13 +469,13 @@ static uintptr_t create_elf_tables(pagetable_t pagetable,
 	size_t table_bytes = table_slots * 8;
 
 	/*
-	 * Place stack image one page below stack_top so that:
+	 * Place stack image one page below USER_TOP so that:
 	 *  - stack data lands in the top page of mapped region
 	 *  - musl has room to grow the stack downward
 	 * setup_arg_pages maps 8 pages (USTACK_SIZE), so sp is
 	 * safely within the mapped range.
 	 */
-	uintptr_t sp = stack_top - PAGE_SIZE;
+	uintptr_t sp = USER_TOP - PAGE_SIZE;
 	sp &= ~0xFULL;	/* 16-byte align */
 
 	/* offset from sp to start of pointer table */
@@ -729,10 +687,7 @@ int64_t sys_execve(void)
 	}
 
 	/* ── 7. setup_arg_pages (Linux 5.10 style) ── */
-	/* Simple ASLR: randomize user stack top by up to 32 KB. */
-	uint64_t rand_stack = (r_time() & 0x7FFF) & ~0xFULL;
-	uintptr_t stack_top = USER_TOP - rand_stack;
-	if (setup_arg_pages(p->pagetable, stack_top) < 0)
+	if (setup_arg_pages(p->pagetable) < 0)
 		return -ENOMEM;
 
 
@@ -740,7 +695,7 @@ int64_t sys_execve(void)
 	uintptr_t sp = create_elf_tables(p->pagetable,
 					 argc, argv_saved,
 					 envc, envp_saved,
-					 &info, interp_base, path, stack_top);
+					 &info, interp_base, path);
 
 	/* ── 9. set trapframe for user-space entry ── */
 	p->tf->epc = (interp_base && info.has_interp) ? info.interp_entry
@@ -758,15 +713,11 @@ int64_t sys_execve(void)
 			vma_insert(p, load_vma);
 	}
 	{
-		/* Stack VMA: stack_top - USTACK_SIZE .. stack_top.
-		 * One unmapped guard page lives right below the VMA start.
-		 * stack_limit is the absolute floor (8 MB max stack). */
 		struct vma *stack_vma = vma_create(
-		    stack_top - USTACK_SIZE, USTACK_SIZE,
+		    USER_TOP - USTACK_SIZE, USTACK_SIZE,
 		    PTE_R | PTE_W, VMA_STACK);
 		if (stack_vma)
 			vma_insert(p, stack_vma);
-		p->stack_limit = USER_TOP - (8 * 1024 * 1024);
 	}
 
 	/* ── 11. reset signal handlers ── */
@@ -778,12 +729,6 @@ int64_t sys_execve(void)
 	return 0;
 }
 
-/*
- * sys_wait4: wait for a child process to exit.
- * Iteration over p->children is done without holding p->lock here;
- * list removal of the sibling node is performed by free_proc() under
- * p->parent->lock internally.
- */
 int64_t sys_wait4(void)
 {
 	struct proc *p = thiscpu()->proc;
@@ -805,11 +750,11 @@ int64_t sys_wait4(void)
 					if (copyout(p->pagetable, status_va,
 						    &exit_code,
 						       sizeof(exit_code))) {
-						free_proc(child);
+						list_del(&child->sibling);
 						return -EFAULT;
 					}
 				}
-				free_proc(child);
+				list_del(&child->sibling);
 				// errorf("wait4: pid=%d returning child pid=%d",
 				//        p->pid, pid);
 				return pid;
@@ -858,35 +803,9 @@ void sys_exit(void)
 	kthread_exit(status);
 }
 
-void sys_exit_group(void)
-{
-	int exit_code = arg_int(0);
-	struct proc *p = thiscpu()->proc;
-	pid_t tgid = p->tgid;
-
-	/* Kill all threads in the same thread group */
-	spinlock_acquire(&proc_list_lock);
-	struct list_head *pos;
-	list_for_each(pos, &proc_list) {
-		struct proc *t = list_entry(pos, struct proc, proc_list);
-		if (t != p && t->tgid == tgid && t->state != PROC_ZOMBIE && t->state != PROC_UNUSED) {
-			spinlock_acquire(&t->lock);
-			t->sig_pending |= (1ULL << SIGKILL);
-			if (t->state == PROC_SLEEPING) {
-				t->state = PROC_RUNNABLE;
-				enqueue_proc(r_tp(), t);
-			}
-			spinlock_release(&t->lock);
-		}
-	}
-	spinlock_release(&proc_list_lock);
-
-	kthread_exit(exit_code);
-}
-
 int64_t sys_getpid(void)
 {
-	return thiscpu()->proc->tgid;
+	return thiscpu()->proc->pid;
 }
 
 int64_t sys_getppid(void)
@@ -991,64 +910,22 @@ int64_t sys_brk(void)
 	uintptr_t old_brk = p->brk;
 
 	if (new_brk > old_brk) {
-		uintptr_t va_start = PAGE_ALIGN_UP(old_brk);
 		uintptr_t va_end = PAGE_ALIGN_UP(new_brk);
-
-		if (va_end > USER_TOP)
-			return old_brk;
-
-		/* Locate the existing heap VMA (anon, writable). */
-		struct vma *heap = NULL;
-		if (old_brk > 0) {
-			heap = vma_find(p, old_brk - 1);
-			if (heap && (heap->type != VMA_ANON ||
-				    (heap->perm & (PTE_R | PTE_W)) !=
-					(PTE_R | PTE_W)))
-				heap = NULL;
-		}
-
-		if (!heap) {
-			/* First grow: create a lazy heap VMA. */
-			heap = vma_create(va_start, va_end - va_start,
-					  PTE_R | PTE_W | PTE_U, VMA_ANON);
-			if (!heap)
+		for (uintptr_t va = PAGE_ALIGN_UP(old_brk); va < va_end;
+		     va += PAGE_SIZE) {
+		void *page = kzalloc_page();
+			if (!page)
 				return old_brk;
-			if (vma_insert(p, heap) < 0) {
-				kfree(heap);
+			if (mappages(p->pagetable, va, (uintptr_t)page, 1,
+				     PTE_R | PTE_W | PTE_U | PTE_V | PTE_M)) {
+				kfree_page(page);
 				return old_brk;
-			}
-		} else {
-			/* Extend the heap VMA, checking for overlap. */
-			uintptr_t new_heap_end = va_end;
-			if (new_heap_end > heap->start + heap->length) {
-				struct vma *v;
-				list_for_each_entry(v, &p->vma, list)
-				{
-					if (v->start > heap->start &&
-					    new_heap_end > v->start)
-						return old_brk;
-				}
-				heap->length = new_heap_end - heap->start;
 			}
 		}
 	} else if (new_brk < old_brk) {
 		uintptr_t va_start = PAGE_ALIGN_UP(new_brk);
-		uintptr_t va_end = PAGE_ALIGN_UP(old_brk);
-		if (va_start < va_end)
-			unmappages(p->pagetable, va_start,
-				   (va_end - va_start) / PAGE_SIZE);
-
-		/* Shrink the heap VMA. */
-		if (old_brk > 0) {
-			struct vma *heap = vma_find(p, old_brk - 1);
-			if (heap && heap->type == VMA_ANON) {
-				uintptr_t keep_end = PAGE_ALIGN_UP(new_brk);
-				if (keep_end <= heap->start)
-					vma_destroy(heap);
-				else if (keep_end < heap->start + heap->length)
-					heap->length = keep_end - heap->start;
-			}
-		}
+		size_t npages = (PAGE_ALIGN_UP(old_brk) - va_start) / PAGE_SIZE;
+		unmappages(p->pagetable, va_start, npages);
 	}
 
 	p->brk = new_brk;
@@ -1057,28 +934,29 @@ int64_t sys_brk(void)
 
 int64_t sys_nanosleep(void)
 {
-	struct timespec {
-		u64 tv_sec;
-		u64 tv_nsec;
-	} req;
+	struct proc *p = thiscpu()->proc;
 	uintptr_t req_va = arg_ptr(0);
 	uintptr_t rem_va = arg_ptr(1);
 
-	if (!req_va || copyin(thiscpu()->proc->pagetable, &req, req_va,
-			       sizeof(req)) < 0)
-		return -1;
+	u64 req[2] = {0, 0};
+	if (req_va)
+		copyin(p->pagetable, req, req_va, sizeof(req));
 
-	u64 ticks = req.tv_sec * TIMER_IRQ_HZ +
-		    req.tv_nsec * TIMER_IRQ_HZ / 1000000000ULL;
-	if (ticks == 0)
-		ticks = 1;
+	u64 wakeup_time = arch_time_read() + sec_to_cputime(req[0]) + ns_to_cputime(req[1]);
 
-	struct proc *p = thiscpu()->proc;
-	p->wakeup_tick = tick() + ticks;
-	p->chan = p;
-	p->state = PROC_SLEEPING;
-	sched_yield();
-	p->chan = NULL;
+	struct sleep_timer *t = kzalloc(sizeof(struct sleep_timer));
+	if (!t)
+		return -ENOMEM;
+	t->wakeup_time = wakeup_time;
+	t->chan = p;
+	INIT_LIST_HEAD(&t->list);
+
+	p->sleep_tmr = t;
+	add_sleep_timer(t);
+
+	sleep(p, NULL);
+
+	p->sleep_tmr = NULL;
 
 	if (rem_va) {
 		u64 zero[2] = {0, 0};
@@ -1107,21 +985,5 @@ int64_t sys_times(void)
 		u64 tms[4] = {0, 0, 0, 0};
 		copyout(thiscpu()->proc->pagetable, buf_va, tms, sizeof(tms));
 	}
-	return 0;
-}
-
-int64_t sys_set_tid_address(void)
-{
-	uintptr_t tidptr = arg_ptr(0);
-	struct proc *p = thiscpu()->proc;
-	p->child_tidp = tidptr;
-	return p->pid;
-}
-
-int64_t sys_set_robust_list(void)
-{
-	/* Accept the robust list address but don't process it yet.
-	 * A full implementation would walk the list on thread exit
-	 * and call futex(FUTEX_WAKE) on each locked mutex. */
 	return 0;
 }
