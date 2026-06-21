@@ -13,13 +13,12 @@ struct pipe {
 	int nreaders;
 	int nwriters;
 	int nref;
-	bool nonblock;
 	spinlock_t lock;
 	void *rchan;
 	void *wchan;
 };
 
-struct pipe *pipe_alloc(int flags);
+struct pipe *pipe_alloc(void);
 ssize_t pipe_read(struct file *file, void *buf, size_t count, loff_t *pos);
 ssize_t pipe_write(struct file *file, const void *buf, size_t count,
 		   loff_t *pos);
