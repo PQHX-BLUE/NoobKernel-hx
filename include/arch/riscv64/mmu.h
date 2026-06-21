@@ -19,6 +19,8 @@
 #define PTE_D (1L << 7)
 #define PTE_M (1L << 8)
 #define PTE_FLAGS(pte) ((pte) & 0x3FF)
+#define PTE_HW_FLAGS(pte) ((pte) & 0xFF)   /* hardware bits V/R/W/X/U/G/A/D */
+#define PTE_RSW_MASK      0x300UL           /* bits 8-9: reserved for supervisor */
 
 #define PXMASK 0x1FF
 #define PXSHIFT(level) (PAGE_SHIFT + (9 * (level)))

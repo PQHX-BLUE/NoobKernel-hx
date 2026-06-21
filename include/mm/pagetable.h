@@ -21,6 +21,8 @@
 // mappages() 强制设置此位, unmappages() 清除。
 // walkaddr() 通过检查此位判断地址是否有效。
 #define PTE_FLAGS(pte) ((pte) & 0x3FF)
+#define PTE_HW_FLAGS(pte) ((pte) & 0xFF)   /* hardware bits V/R/W/X/U/G/A/D */
+#define PTE_RSW_MASK      0x300UL           /* bits 8-9: reserved for supervisor */
 
 #define PTES_PER_PAGE (PAGE_SIZE / sizeof(pte_t))
 

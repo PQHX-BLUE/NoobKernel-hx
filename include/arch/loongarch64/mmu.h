@@ -13,6 +13,8 @@
 #define PTE_M (1ULL << 8)
 
 #define PTE_FLAGS(pte) ((pte) & 0x3FF)
+#define PTE_HW_FLAGS(pte) ((pte) & 0xFF)   /* hardware bits V/R/W/X/U/G/A/D */
+#define PTE_RSW_MASK      0x300UL           /* bits 8-9: reserved for supervisor */
 #define PA2PTE(pa) ((((u64)(pa)) >> PAGE_SHIFT) << 12)
 #define PTE2PA(pte) (((pte) >> 12) << PAGE_SHIFT)
 
