@@ -5,8 +5,18 @@
 
 #define NULL ((void *)0)
 
-#define MIN(a, b) (a < b ? a : b)
-#define MAX(a, b) (a > b ? a : b)
+#define MIN(a, b)                                  \
+	({                                       \
+		__typeof__(a) _a = (a);          \
+		__typeof__(b) _b = (b);          \
+		_a < _b ? _a : _b;               \
+	})
+#define MAX(a, b)                                  \
+	({                                       \
+		__typeof__(a) _a = (a);          \
+		__typeof__(b) _b = (b);          \
+		_a > _b ? _a : _b;               \
+	})
 
 #define ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
 #define ALIGN_UP(x, n) (((size_t)(x) + (size_t)(n)-1) & ~((size_t)(n)-1))

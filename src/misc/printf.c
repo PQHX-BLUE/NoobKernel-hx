@@ -33,7 +33,7 @@
 
 #include <misc/stdbool.h>
 #include <misc/stdint.h>
-#include <hal/sbi.h>
+#include <hal/uart.h>
 
 #include <misc/printf.h>
 #include <sync/spinlock.h>
@@ -128,7 +128,7 @@ typedef struct {
 	void *arg;
 } out_fct_wrap_type;
 
-void _putchar(char character) { sbi_console_putchar(character); }
+void _putchar(char character) { uart_putchar(character); }
 
 // internal buffer output
 static inline void _out_buffer(char character, void *buffer, size_t idx,

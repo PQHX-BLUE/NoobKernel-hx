@@ -10,10 +10,10 @@ SECTIONS
     s_text = .;
     .text : {
         *(.text.entry)
-        *(.text .text.*)
         . = ALIGN(4K);
         *(.text.trampsec)
         . = ALIGN(4K);
+        *(.text .text.*)
     }
 
     . = ALIGN(4K);

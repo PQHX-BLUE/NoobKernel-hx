@@ -4,6 +4,8 @@
 
 #define SEC(sec) __attribute__((section(sec), aligned(8)))
 
+#include <arch/cpu.h>
+
 /* 编译时常量检测（C11 _Static_assert 的封装） */
 #ifndef static_assert
 #define static_assert _Static_assert
@@ -24,5 +26,3 @@
 
 /* 空操作（用于占位或延迟） */
 static inline void nop(void) { __asm__ __volatile__("nop"); }
-
-static inline void wfi(void) { __asm__ __volatile__("wfi"); }

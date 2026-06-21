@@ -1,3 +1,4 @@
+#include <mm/buddy.h>
 #include <misc/string.h>
 
 // 内存复制

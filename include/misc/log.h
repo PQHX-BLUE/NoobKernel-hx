@@ -2,7 +2,7 @@
 
 #include <config.h>
 #include <misc/printf.h>
-#include <hal/sbi.h>
+#include <arch/cpu.h>
 
 #define DETAILED_LOG (0)
 
@@ -85,7 +85,7 @@ enum LOG_COLOR {
 	do {                                                                   \
 		printf("\x1b[%dm[%s]" DETAILED_FORMAT fmt "\x1b[0m\n", RED,    \
 		       "PANIC" DETAILED_PARAMS, ##__VA_ARGS__);                \
-		sbi_shutdown();                                                \
+		arch_shutdown();                                                \
 		__builtin_unreachable();                                       \
 	} while (0)
 

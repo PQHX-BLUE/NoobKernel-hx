@@ -140,6 +140,8 @@
  */
 #define IS_ERR(ptr)                                                            \
 	(unlikely((unsigned long)(ptr) >= (unsigned long)-MAX_ERRNO))
+#define IS_ERR_OR_NULL(ptr) \
+	(unlikely(!ptr) || unlikely((unsigned long)(ptr) >= (unsigned long)-MAX_ERRNO))
 #define PTR_ERR(ptr) (-(long)(ptr))
 #define PTR(err) ((void *)-(err))
 #define PTR_ERR_OR_ZERO(ptr) (IS_ERR(ptr) ? PTR_ERR(ptr) : 0)

@@ -34,8 +34,13 @@ int hashtable_init(struct hashtable *ht, size_t size);
 // 插入/更新
 int hashtable_insert(struct hashtable *ht, void *key, void *value);
 
-// 查找
+// 查找（返回第一个匹配 key 的 value）
 void *hashtable_lookup(struct hashtable *ht, void *key);
+
+// 查找（带二次比较：match 返回非 0 才视为命中）
+typedef int (*hashtable_match_fn)(void *value, void *arg);
+void *hashtable_lookup_match(struct hashtable *ht, void *key,
+			     hashtable_match_fn match, void *arg);
 
 // 删除
 void *hashtable_delete(struct hashtable *ht, void *key);
