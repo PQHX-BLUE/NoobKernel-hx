@@ -43,6 +43,7 @@
 #define SYS_rt_sigprocmask 135
 #define SYS_set_tid_address 96
 #define SYS_set_robust_list 99
+#define SYS_futex          98
 #define SYS_times         153
 #define SYS_uname         160
 #define SYS_gettimeofday  169
@@ -61,7 +62,6 @@
 #define SYS_mmap          222
 #define SYS_mprotect      226
 #define SYS_madvise       233
-#define SYS_futex         98
 
 /* custom NoobKernel extension */
 #define SYS_shutdown      500

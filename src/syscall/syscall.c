@@ -182,6 +182,7 @@ void syscall_dispatch(void)
 		tf->epc += 4;
 		return;
 	case SYS_uname:        ret = sys_uname(); break;
+	case SYS_futex:        ret = sys_futex(); break;
 
 	/* custom */
 	case SYS_shutdown:
