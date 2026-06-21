@@ -79,7 +79,7 @@ int ext4_inode_write(struct super_block *sb, u32 ino,
 void ext4_inode_to_vfs(struct super_block *sb, const struct ext4_inode *raw,
 		       struct inode *inode)
 {
-	inode->i_ino = raw->i_osd1;
+	/* i_ino is set by the caller (ext4_lookup, ext4_create, ext4_mount) */
 	inode->i_mode = raw->i_mode;
 	inode->i_uid = raw->i_uid;
 	inode->i_gid = raw->i_gid;
