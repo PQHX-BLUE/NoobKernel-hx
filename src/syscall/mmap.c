@@ -3,14 +3,12 @@
 #include <task/sched.h>
 #include <mm/kalloc.h>
 #include <mm/pagetable.h>
-#include <mm/pm.h>
 #include <mm/vm.h>
 #include <mm/vma.h>
 #include <misc/string.h>
 #include <misc/errno.h>
 #include <misc/align.h>
 #include <misc/log.h>
-#include <hal/riscv.h>
 #include <fs/file.h>
 #include <fs/vfs.h>
 #include <fs/fd_table.h>
@@ -19,13 +17,6 @@
 #define MAP_PRIVATE      0x02
 #define MAP_FIXED        0x10
 #define MAP_ANONYMOUS    0x20
-
-#define PROT_READ        0x1
-#define PROT_WRITE       0x2
-#define PROT_EXEC        0x4
-
-#define MADV_NORMAL      0
-#define MADV_DONTNEED    4
 
 static int prot_to_pte(int prot)
 {
@@ -36,22 +27,15 @@ static int prot_to_pte(int prot)
 	return pte;
 }
 
-static uintptr_t mmap_base = 0;
+static uintptr_t mmap_next = 0x10000000;
 
 static uintptr_t __attribute__((noinline))
 find_free_addr(struct proc *p, size_t size)
 {
-	/* Simple ASLR: randomize mmap base once using timer entropy. */
-	if (mmap_base == 0) {
-		uint64_t rand = r_time() & 0xFFFFF; /* ~1 MB range */
-		rand = ALIGN_DOWN(rand, PAGE_SIZE);
-		mmap_base = 0x10000000 + rand;
-	}
-
-	uintptr_t va = mmap_base;
-	mmap_base += PAGE_ALIGN_UP(size);
-	if (mmap_base > USER_TOP)
-		mmap_base = 0x10000000;
+	uintptr_t va = mmap_next;
+	mmap_next += PAGE_ALIGN_UP(size);
+	if (mmap_next > USER_TOP)
+		mmap_next = 0x10000000;
 	return va;
 }
 
@@ -103,27 +87,34 @@ int64_t sys_mmap(void)
 		}
 	}
 
-	struct vma *vma = vma_create(va, npages * PAGE_SIZE, pte_perm,
-				     (flags & MAP_ANONYMOUS) ? VMA_ANON
-							       : VMA_FILE);
-	if (!vma) {
-		if (file)
-			fdput(file);
-		return -ENOMEM;
+	loff_t saved_off = file ? file->f_pos : 0;
+
+	for (size_t i = 0; i < npages; i++) {
+		void *page = kzalloc_page();
+		if (!page) {
+			if (file) { file->f_pos = saved_off; fdput(file); }
+			return -ENOMEM;
+		}
+		uintptr_t page_va = va + i * PAGE_SIZE;
+
+		if (file) {
+			loff_t read_off = offset + (loff_t)i * PAGE_SIZE;
+			vfs_lseek(file, read_off, SEEK_SET);
+			ssize_t nr = vfs_read(file, page, PAGE_SIZE);
+			if (nr < 0)
+				memset(page, 0, PAGE_SIZE);
+		}
+
+		if (mappages(p->pagetable, page_va, (uintptr_t)page, 1,
+			     pte_perm | PTE_M)) {
+			kfree_page(page);
+			if (file) { file->f_pos = saved_off; fdput(file); }
+			return -ENOMEM;
+		}
 	}
 
-	if (file) {
-		vma->file = file;
-		vma->offset = offset;
-	}
-
-	if (vma_insert(p, vma) < 0) {
-		if (file)
-			fdput(file);
-		kfree(vma);
-		return -ENOMEM;
-	}
-
+	if (file)
+		file->f_pos = saved_off;
 	return va;
 }
 
@@ -140,98 +131,4 @@ int64_t sys_munmap(void)
 	unmappages(p->pagetable, start, npages);
 	vma_remove(p, start, npages * PAGE_SIZE);
 	return 0;
-}
-
-int64_t sys_mprotect(void)
-{
-	struct proc *p = thiscpu()->proc;
-	uintptr_t start = arg_ptr(0);
-	size_t len = arg_size(1);
-	int prot = arg_int(2);
-
-	if (!PAGE_ALIGNED(start))
-		return -EINVAL;
-	if (len == 0)
-		return 0;
-
-	uintptr_t end;
-	if (__builtin_add_overflow(start, len, &end))
-		return -ENOMEM;
-
-	start = PAGE_ALIGN_DOWN(start);
-	end = PAGE_ALIGN_UP(end);
-
-	if (end > USER_TOP)
-		return -ENOMEM;
-
-	int flags = PTE_U | PTE_V;
-	if (prot & PROT_READ)  flags |= PTE_R;
-	if (prot & PROT_WRITE) flags |= PTE_W;
-	if (prot & PROT_EXEC)  flags |= PTE_X;
-
-	bool found = false;
-	struct list_head *pos;
-	list_for_each(pos, &p->vma) {
-		struct vma *v = list_entry(pos, struct vma, list);
-		uintptr_t vstart = v->start;
-		uintptr_t vend = v->start + v->length;
-
-		if (vstart >= end || vend <= start)
-			continue;
-
-		found = true;
-
-		uintptr_t va_start = (vstart > start) ? vstart : start;
-		uintptr_t va_end = (vend < end) ? vend : end;
-
-		for (uintptr_t va = va_start; va < va_end; va += PAGE_SIZE) {
-			pte_t *pte = va2pte(p->pagetable, va, false);
-			if (pte && (*pte & PTE_V)) {
-				*pte = (*pte & ~(PTE_R | PTE_W | PTE_X)) |
-				       (flags & (PTE_R | PTE_W | PTE_X));
-			}
-		}
-
-		if (vstart >= start && vend <= end)
-			v->perm = flags;
-	}
-
-	if (!found)
-		return -ENOMEM;
-
-	sfence_vma();
-	return 0;
-}
-
-int64_t sys_madvise(void)
-{
-	struct proc *p = thiscpu()->proc;
-	uintptr_t start = arg_ptr(0);
-	size_t len = arg_size(1);
-	int advice = arg_int(2);
-
-	start = ALIGN_DOWN(start, PAGE_SIZE);
-	len = ALIGN_UP(len, PAGE_SIZE);
-
-	switch (advice) {
-	case MADV_NORMAL:
-		return 0;
-	case MADV_DONTNEED:
-		/* Free physical pages, clear PTEs, keep VMA */
-		for (uintptr_t va = start; va < start + len; va += PAGE_SIZE) {
-			pte_t *pte = va2pte(p->pagetable, va, false);
-			if (pte && (*pte & PTE_V)) {
-				uintptr_t pa = PTE2PA(*pte);
-				struct page *pg = addr2page((void *)pa);
-				int refs = pg ? page_ref_dec(pg) : 0;
-				if (refs == 0)
-					kfree_page((void *)pa);
-				*pte = 0;
-			}
-		}
-		sfence_vma();
-		return 0;
-	default:
-		return -EINVAL;
-	}
 }
