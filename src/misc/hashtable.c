@@ -26,16 +26,7 @@ int hashtable_insert(struct hashtable *ht, void *key, void *value)
 	u32 idx = hash_ptr(key, ht->size);
 	struct hash_node *node;
 
-	// 先查找是否已存在
-	list_for_each_entry(node, &ht->buckets[idx], list)
-	{
-		if (node->key == key) {
-			node->value = value;
-			return 0; // 更新
-		}
-	}
-
-	// 新建节点
+	// 新建节点（允许同 key 多条目，用 value 指针区分）
 	node = kmalloc(sizeof(struct hash_node));
 	if (!node)
 		return -ENOMEM;
@@ -55,6 +46,20 @@ void *hashtable_lookup(struct hashtable *ht, void *key)
 	list_for_each_entry(node, &ht->buckets[idx], list)
 	{
 		if (node->key == key)
+			return node->value;
+	}
+	return NULL;
+}
+
+void *hashtable_lookup_match(struct hashtable *ht, void *key,
+			     hashtable_match_fn match, void *arg)
+{
+	u32 idx = hash_ptr(key, ht->size);
+	struct hash_node *node;
+
+	list_for_each_entry(node, &ht->buckets[idx], list)
+	{
+		if (node->key == key && match(node->value, arg))
 			return node->value;
 	}
 	return NULL;
