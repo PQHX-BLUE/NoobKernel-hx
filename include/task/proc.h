@@ -7,6 +7,7 @@
 
 struct fd_table;
 struct dentry;
+struct sleep_timer;
 
 struct trapframe {
 	/*   0 */ u64 kernel_satp;
@@ -46,19 +47,6 @@ struct trapframe {
 	/* 272 */ u64 t5;
 	/* 280 */ u64 t6;
 };
-
-/* ── clone flags ── */
-#define CLONE_VM             0x00000100
-#define CLONE_FS             0x00000200
-#define CLONE_FILES          0x00000400
-#define CLONE_SIGHAND        0x00000800
-#define CLONE_VFORK          0x00004000
-#define CLONE_PARENT         0x00008000
-#define CLONE_THREAD         0x00010000
-#define CLONE_SETTLS         0x00080000
-#define CLONE_PARENT_SETTID   0x00100000
-#define CLONE_CHILD_CLEARTID 0x00200000
-#define CLONE_CHILD_SETTID   0x01000000
 
 #define PROC_UNUSED 0
 #define PROC_IDLE 1
@@ -136,7 +124,6 @@ struct proc {
 	pagetable_t pagetable;
 	struct list_head vma;
 	u64 brk;
-	uintptr_t stack_limit;
 
 	struct context ctx;
 	struct ktrapframe ktf;
@@ -156,10 +143,10 @@ struct proc {
 	spinlock_t lock;
 
 	void *chan;
-	u64 wakeup_tick;
 	int exit_code;
 	uintptr_t child_tidp;
 	struct list_head proc_list;
+	struct sleep_timer *sleep_tmr;
 
 	u64 sig_pending;
 	u64 sig_blocked;
@@ -187,4 +174,3 @@ pid_t alloc_pid();
 struct proc *alloc_proc();
 void free_proc(struct proc *p);
 void reparent_to_init(struct proc *p);
-void check_and_deliver_signal(struct proc *p);

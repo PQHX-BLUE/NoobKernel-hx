@@ -15,7 +15,6 @@
 #include <fs/file.h>
 #include <fs/fd_table.h>
 #include <syscall/syscall.h>
-#include <hal/riscv.h>
 #include <hal/uart.h>
 #include <fs/uartdev.h>
 
@@ -35,18 +34,18 @@ struct proc *kthread_create(int (*fn)(void *), void *arg, const char *name)
 	p->pagetable = kpagetable; // 共享内核页表
 	p->lock = SPINLOCK_INITIALIZER(name);
 	// 2. 分配内核栈（1 页足够）
-	p->kstack = buddy_alloc(PAGE_SIZE * 5); /* 4 stack + 1 guard */
+	p->kstack = buddy_alloc(PAGE_SIZE * 4);
 	if (!p->kstack) {
 		free_proc(p);
 		return NULL;
 	}
-	/* Guard page at bottom; real stack starts at offset PAGE_SIZE. */
-	*(u32 *)((u8 *)p->kstack + PAGE_SIZE) = 0xDEADBEEF;
-	*(u32 *)((u8 *)p->kstack + PAGE_SIZE + 4) = 0xDEADBEEF;
+	/* stack overflow guard */
+	*(u32 *)p->kstack = 0xDEADBEEF;
+	*(u32 *)((u8 *)p->kstack + 4) = 0xDEADBEEF;
 
 	// 3. 初始化上下文
 	// 栈顶对齐（RISC-V ABI 要求 16 字节对齐）
-	u64 stack_top = (u64)p->kstack + PAGE_SIZE + KSTACK_SIZE;
+	u64 stack_top = (u64)p->kstack + KSTACK_SIZE;
 	stack_top &= ~0xF; // 16-byte align
 
 	// 设置初始 context
@@ -104,7 +103,9 @@ void kthread_exit(int ret_code)
 	 * because we are still running on this kstack.
 	 */
 
+	/* 在成为僵尸进程前，将孤儿重新挂到 init */
 	reparent_to_init(p);
+
 	p->state = PROC_ZOMBIE;
 
 	// errorf("kthread_exit: pid=%d parent=%p parent_state=%d",
@@ -223,14 +224,14 @@ struct proc *init_user_process(void)
 	strncpy(p->comm, "init", sizeof(p->comm));
 	p->lock = SPINLOCK_INITIALIZER(p->comm);
 
-	p->kstack = buddy_alloc(PAGE_SIZE * 5); /* 4 stack + 1 guard */
+	p->kstack = buddy_alloc(PAGE_SIZE * 4);
 	if (!p->kstack) {
 		free_proc(p);
 		return NULL;
 	}
-	/* Guard page at bottom; real stack starts at offset PAGE_SIZE. */
-	*(u32 *)((u8 *)p->kstack + PAGE_SIZE) = 0xDEADBEEF;
-	*(u32 *)((u8 *)p->kstack + PAGE_SIZE + 4) = 0xDEADBEEF;
+	/* stack overflow guard */
+	*(u32 *)p->kstack = 0xDEADBEEF;
+	*(u32 *)((u8 *)p->kstack + 4) = 0xDEADBEEF;
 
 	p->pagetable = pagetable_create();
 	if (!p->pagetable) {
@@ -249,12 +250,9 @@ struct proc *init_user_process(void)
 	infof("init: ELF entry=%p, va=[%p, %p)", info.entry, info.min_va,
 	      info.max_va);
 
-	/* Simple ASLR: randomize user stack top by up to 32 KB. */
-	uint64_t rand_stack = (r_time() & 0x7FFF) & ~0xFULL;
-	uintptr_t stack_top = USER_TOP - rand_stack;
-	uintptr_t ustack_base = stack_top - USTACK_SIZE;
+	uintptr_t ustack_base = USER_TOP - USTACK_SIZE;
 	int stack_perm = PTE_R | PTE_W | PTE_U | PTE_V | PTE_M;
-	for (uintptr_t va = ustack_base; va < stack_top; va += PAGE_SIZE) {
+	for (uintptr_t va = ustack_base; va < USER_TOP; va += PAGE_SIZE) {
 		void *page = kzalloc_page();
 		if (!page) {
 			free_proc(p);
@@ -310,12 +308,12 @@ struct proc *init_user_process(void)
 	p->tf = tf;
 
 	p->tf->epc = info.entry;
-	p->tf->sp = stack_top;
+	p->tf->sp = USER_TOP;
 
-	u64 kstack_top = (u64)p->kstack + PAGE_SIZE + KSTACK_SIZE;
-	kstack_top &= ~0xFULL;
+	u64 stack_top = (u64)p->kstack + KSTACK_SIZE;
+	stack_top &= ~0xFULL;
 	p->ctx.ra = (uintptr_t)usertrapret;
-	p->ctx.sp = kstack_top;
+	p->ctx.sp = stack_top;
 
 	struct vma *stack_vma = vma_create(ustack_base, USTACK_SIZE,
 					   PTE_R | PTE_W, VMA_STACK);

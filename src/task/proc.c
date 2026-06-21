@@ -112,6 +112,9 @@ void free_proc(struct proc *p)
 	if (!p)
 		return;
 
+	if (p->sleep_tmr)
+		cancel_sleep_timer(p);
+
 	if (p->parent) {
 		spinlock_acquire(&p->parent->lock);
 		list_del(&p->sibling);
@@ -120,30 +123,12 @@ void free_proc(struct proc *p)
 	}
 
 	if (p->pagetable && p->pagetable != kpagetable) {
-		/*
-		 * Clear special kernel mappings before tearing down the page
-		 * table.  The trampoline and signal-trampoline pages are shared
-		 * with the kernel and must not be freed; the trapframe page is
-		 * freed explicitly below.
-		 */
-		pte_t *pte;
-		pte = va2pte(p->pagetable, TRAMPOLINE, false);
-		if (pte)
-			*pte = 0;
-		pte = va2pte(p->pagetable, SIGNAL_TRAMPOLINE, false);
-		if (pte)
-			*pte = 0;
-		pte = va2pte(p->pagetable, TRAPFRAME, false);
-		if (pte)
-			*pte = 0;
-
 		struct list_head *pos, *n;
 		list_for_each_safe(pos, n, &p->vma)
 		{
 			struct vma *vma = list_entry(pos, struct vma, list);
 			vma_remove(p, vma->start, vma->length);
 		}
-		sfence_vma();
 		pagetable_destroy(p->pagetable);
 	}
 
@@ -166,12 +151,18 @@ void free_proc(struct proc *p)
 	kfree(p);
 }
 
+/*
+ * reparent_to_init — 将即将退出进程的子进程重新挂到 init(pid=2) 下。
+ *
+ * 遍历 proc_list 找到 init 进程，将所有子进程从 p 迁移到 init。
+ * 这防止孤儿子进程在父进程先退出后成为 dangling 引用。
+ */
 void reparent_to_init(struct proc *p)
 {
-	struct list_head *pos, *n;
 	struct proc *init = NULL;
+	struct list_head *pos;
 
-	/* find init process (pid == 2) */
+	/* 找到 init 进程 (pid=2) */
 	spinlock_acquire(&proc_list_lock);
 	list_for_each(pos, &proc_list) {
 		struct proc *c = list_entry(pos, struct proc, proc_list);
@@ -182,19 +173,22 @@ void reparent_to_init(struct proc *p)
 	}
 	spinlock_release(&proc_list_lock);
 
-	if (!init)
+	if (!init || init == p) {
+		/* 没有 init 或自己就是 init —— 孤儿子进程保持原状 */
 		return;
+	}
 
+	/* 将所有子进程迁移到 init */
 	spinlock_acquire(&p->lock);
-	list_for_each_safe(pos, n, &p->children) {
-		struct proc *child = list_entry(pos, struct proc, sibling);
-		spinlock_acquire(&child->lock);
-		child->parent = init;
-		spinlock_release(&child->lock);
+	struct list_head *child_pos, *n;
+	list_for_each_safe(child_pos, n, &p->children) {
+		struct proc *child = list_entry(child_pos, struct proc, sibling);
 		list_del(&child->sibling);
+		child->parent = init;
 		spinlock_acquire(&init->lock);
 		list_add_tail(&child->sibling, &init->children);
 		spinlock_release(&init->lock);
 	}
+	INIT_LIST_HEAD(&p->children);
 	spinlock_release(&p->lock);
 }
