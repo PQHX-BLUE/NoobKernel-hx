@@ -4,11 +4,13 @@
 #include <hal/riscv.h>
 #include <hal/device_types.h>
 #include <mm/bcache.h>
+#include <mm/vm.h>
 #include <config.h>
 #include <misc/string.h>
 #include <misc/log.h>
 #include <sync/barrier.h>
 #include <mm/kalloc.h>
+#include <hal/uart.h>
 
 struct virtio_blk_request {
 	struct virtio_blk_req hdr;
@@ -26,6 +28,13 @@ struct virtio_blk_device {
 };
 
 static struct virtio_blk_device *virtio_blk;
+
+/* BSS-allocated contiguous pool for virtqueue rings.
+ * Guaranteed identity-mapped by kvminit -> kmappages(KVM(s_data), ...). */
+static char virtio_vq_pool[3 * PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
+
+/* Static request for single-threaded boot-time I/O */
+static struct virtio_blk_request virtio_req;
 
 static int virtio_blk_rw(struct block_device *dev, u64 sector, void *buf,
 			 u32 nsectors, bool write);
@@ -54,15 +63,14 @@ static int virtio_blk_rw_internal(struct block_device *dev, u64 sector,
 	}
 
 	if (sector + nsectors > blk_dev->capacity) {
-		errorf("virtio_blk_rw: sector overflow");
+		errorf("virtio_blk_rw: sector overflow "
+		       "sector=%llu nsectors=%u capacity=%llu",
+		       sector, nsectors, blk_dev->capacity);
 		return -1;
 	}
 
-	struct virtio_blk_request *req = kzalloc(sizeof(*req));
-	if (!req) {
-		errorf("virtio_blk_rw: failed to allocate request");
-		return -1;
-	}
+	struct virtio_blk_request *req = &virtio_req;
+	memset(req, 0, sizeof(*req));
 
 	req->hdr.type = write ? VIRTIO_BLK_T_OUT : VIRTIO_BLK_T_IN;
 	req->hdr.reserved = 0;
@@ -72,35 +80,35 @@ static int virtio_blk_rw_internal(struct block_device *dev, u64 sector,
 	req->status = VIRTIO_BLK_S_IOERR;
 	req->completed = false;
 
-	struct virtq_buf in_bufs[1] = {
-	    {.addr = &req->hdr, .len = sizeof(req->hdr)}};
-
+	struct virtq_buf in_bufs[2];
 	struct virtq_buf out_bufs[2];
-	int n_out;
+	int n_in, n_out;
 
 	if (write) {
-		out_bufs[0].addr = buf;
-		out_bufs[0].len = nsectors * BLOCK_SIZE;
-		out_bufs[1].addr = &req->status;
-		out_bufs[1].len = 1;
-		n_out = 2;
+		/* WRITE: hdr + data → device-readable (in), status ← device-writable (out) */
+		in_bufs[0].addr = &req->hdr;  in_bufs[0].len = sizeof(req->hdr);
+		in_bufs[1].addr = buf;        in_bufs[1].len = nsectors * BLOCK_SIZE;
+		out_bufs[0].addr = &req->status; out_bufs[0].len = 1;
+		n_in = 2; n_out = 1;
 	} else {
-		out_bufs[0].addr = buf;
-		out_bufs[0].len = nsectors * BLOCK_SIZE;
-		out_bufs[1].addr = &req->status;
-		out_bufs[1].len = 1;
-		n_out = 2;
+		/* READ: hdr → device-readable (in), data + status ← device-writable (out) */
+		in_bufs[0].addr = &req->hdr;  in_bufs[0].len = sizeof(req->hdr);
+		out_bufs[0].addr = buf;       out_bufs[0].len = nsectors * BLOCK_SIZE;
+		out_bufs[1].addr = &req->status; out_bufs[1].len = 1;
+		n_in = 1; n_out = 2;
 	}
 
-	int idx = virtq_add_buf(vq, in_bufs, 1, out_bufs, n_out, req);
+	int idx = virtq_add_buf(vq, in_bufs, n_in, out_bufs, n_out, req);
 	if (idx < 0) {
 		kfree(req);
 		errorf("virtio_blk_rw: failed to add buffer");
 		return -1;
 	}
 
+
 	virtq_kick(vq);
 
+	int timeout = 10000000;
 	while (!req->completed) {
 		if (virtq_has_buf(vq)) {
 			u32 len;
@@ -110,6 +118,27 @@ static int virtio_blk_rw_internal(struct block_device *dev, u64 sector,
 				done->completed = true;
 			}
 		}
+		if (--timeout == 0) {
+			errorf("virtio_blk_rw: TIMEOUT sector=%llu ns=%u write=%d",
+			       sector, nsectors, write);
+			dma_rmb();
+			errorf("  used: flags=%u idx=%u our_used_idx=%u",
+			       vq->used->flags, vq->used->idx, vq->used_idx);
+			errorf("  avail: flags=%u idx=%u",
+			       vq->avail->flags, vq->avail->idx);
+			errorf("  desc[0]: addr=0x%llx len=%u flags=0x%x next=%u",
+			       vq->descs[0].addr, vq->descs[0].len,
+			       vq->descs[0].flags, vq->descs[0].next);
+			errorf("  desc[1]: addr=0x%llx len=%u flags=0x%x next=%u",
+			       vq->descs[1].addr, vq->descs[1].len,
+			       vq->descs[1].flags, vq->descs[1].next);
+			errorf("  desc[2]: addr=0x%llx len=%u flags=0x%x next=%u",
+			       vq->descs[2].addr, vq->descs[2].len,
+			       vq->descs[2].flags, vq->descs[2].next);
+			errorf("  regs=%p q_idx=%u", vq->regs, vq->queue_idx);
+			uart_out_flush();
+			break;
+		}
 	}
 
 	int ret = 0;
@@ -118,7 +147,6 @@ static int virtio_blk_rw_internal(struct block_device *dev, u64 sector,
 		ret = -1;
 	}
 
-	kfree(req);
 	return ret;
 }
 
@@ -146,6 +174,28 @@ static u32 virtio_blk_block_size(struct block_device *dev)
 {
 	struct virtio_blk_device *blk_dev = dev->private;
 	return blk_dev->block_size;
+}
+
+void virtio_blk_dump_state(void)
+{
+	if (!virtio_blk) {
+		errorf("virtio_blk: NULL!");
+		return;
+	}
+	infof("virtio_blk: capacity=%llu block_size=%u",
+	      virtio_blk->capacity, virtio_blk->block_size);
+	infof("virtio_blk: features=0x%016llx device_id=%u vendor=%u",
+	      virtio_blk->vdev.negotiated_features,
+	      virtio_blk->vdev.device_id, virtio_blk->vdev.vendor_id);
+	struct virtq *vq = virtio_blk->vdev.vqs[0];
+	if (vq)
+		infof("virtq: descs=%p avail=%p used=%p num=%u "
+		      "free=%u/%u av_idx=%u used_idx=%u",
+		      vq->descs, vq->avail, vq->used, vq->num,
+		      vq->num_free, vq->num, vq->avail_idx, vq->used_idx);
+	else
+		warnf("virtq: not setup");
+	uart_out_flush();
 }
 
 void virtio_blk_isr(void)
@@ -199,11 +249,11 @@ int virtio_blk_init(void)
 		return -1;
 	}
 
-	u32 required = 0;
-	u32 rejected = VIRTIO_BLK_F_RO | VIRTIO_BLK_F_SCSI |
+	u64 required = 0;
+	u64 rejected = VIRTIO_BLK_F_RO | VIRTIO_BLK_F_SCSI |
 		       VIRTIO_BLK_F_CONFIG_WCE | VIRTIO_BLK_F_MQ |
 		       VIRTIO_F_ANY_LAYOUT | VIRTIO_RING_F_INDIRECT_DESC |
-		       VIRTIO_RING_F_EVENT_IDX;
+		       VIRTIO_RING_F_EVENT_IDX ;
 
 	if (virtio_negotiate_features(&virtio_blk->vdev, required, rejected) <
 	    0) {
@@ -211,7 +261,8 @@ int virtio_blk_init(void)
 		return -1;
 	}
 
-	if (virtio_setup_vq(&virtio_blk->vdev, 0, VIRTQ_SIZE) < 0) {
+	if (virtio_setup_vq(&virtio_blk->vdev, 0, VIRTQ_SIZE,
+			    virtio_vq_pool) < 0) {
 		kfree(virtio_blk);
 		return -1;
 	}
@@ -227,6 +278,8 @@ int virtio_blk_init(void)
 	virtio_set_status(&virtio_blk->vdev,
 			  virtio_get_status(&virtio_blk->vdev) |
 			      VIRTIO_CONFIG_S_DRIVER_OK);
+	infof("virtio_blk_init: status after DRIVER_OK=0x%x",
+	      virtio_get_status(&virtio_blk->vdev));
 
 	virtio_blk_ops.read = virtio_blk_read;
 	virtio_blk_ops.write = virtio_blk_write;
@@ -243,9 +296,8 @@ int virtio_blk_init(void)
 		return -1;
 	}
 
-	// TODO: enable PLIC interrupt after fixing PLIC init order
-	// plic_set_priority(raw.irqno, 1);
-	// plic_enable('S', r_mhartid(), raw.irqno);
+	plic_set_priority(raw.irqno, 1);
+	plic_enable('S', 0, raw.irqno);
 
 	infof("virtio_blk_init: device ready, capacity=%llu sectors, "
 	      "block_size=%d",

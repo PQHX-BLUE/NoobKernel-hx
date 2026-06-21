@@ -30,30 +30,8 @@ void timer_init()
 
 void handle_timer()
 {
-	kernel_tick++;
 	sbi_set_timer(arch_time_read() + interval);
 	uart_out_flush();
-
-	/* wake up processes whose sleep has expired */
-	struct list_head *pos, *n;
-	spinlock_acquire(&proc_list_lock);
-	list_for_each_safe(pos, n, &proc_list)
-	{
-		struct proc *p = list_entry(pos, struct proc, proc_list);
-		if (p->state == PROC_SLEEPING && p->wakeup_tick &&
-		    kernel_tick >= p->wakeup_tick) {
-			spinlock_acquire(&p->lock);
-			if (p->state == PROC_SLEEPING && p->wakeup_tick &&
-			    kernel_tick >= p->wakeup_tick) {
-				p->wakeup_tick = 0;
-			p->state = PROC_RUNNABLE;
-			enqueue_proc(r_tp(), p);
-			}
-			spinlock_release(&p->lock);
-		}
-	}
-	spinlock_release(&proc_list_lock);
-
 	thiscpu()->need_resched = true;
 
 	if (watchdog_enabled) {
@@ -68,4 +46,6 @@ void handle_timer()
 			arch_shutdown();
 		}
 	}
+
+	check_sleep_timers();
 }

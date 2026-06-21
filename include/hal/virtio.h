@@ -88,6 +88,8 @@ struct virtio_mmio_regs {
 #define VIRTIO_F_ANY_LAYOUT BIT(27)	    /* 支持任意描述符布局 */
 #define VIRTIO_RING_F_INDIRECT_DESC BIT(28) /* 支持间接描述符 */
 #define VIRTIO_RING_F_EVENT_IDX BIT(29)	    /* 支持事件索引 */
+#define VIRTIO_F_VERSION_1 BIT(32)	    /* 支持 VirtIO 1.0 现代传输 */
+#define VIRTIO_F_NOTIFICATION_DATA BIT(24) /* 通知数据特性 — 我们拒绝 */
 
 /* 单个描述符结构体 */
 struct virtq_desc {
@@ -95,7 +97,7 @@ struct virtq_desc {
 	le32 len;  /* 数据长度 */
 	u16 flags; /* 标志位 */
 	u16 next;  /* 下一个描述符索引（如果 VRING_DESC_F_NEXT 置位） */
-};
+} __attribute__((aligned(16)));
 #define VRING_DESC_F_NEXT 1  /* 链接到另一个描述符 */
 #define VRING_DESC_F_WRITE 2 /* 设备写操作（vs 读） */
 
@@ -112,7 +114,7 @@ struct virtq_avail {
 struct virtq_used_elem {
 	le32 id;  /* 已完成描述符链的起始索引 */
 	le32 len; /* 已处理数据的长度 */
-};
+} __attribute__((aligned(4)));
 
 /* 已用环结构体 */
 struct virtq_used {
@@ -159,9 +161,11 @@ struct virtio_blk_config {
 static inline size_t vring_size(u16 num)
 {
 	size_t desc_size = sizeof(struct virtq_desc) * num;
-	size_t avail_size = sizeof(u16) * (3 + num);
+	/* No VIRTIO_RING_F_EVENT_IDX: avail ring = flags+idx+ring[num] */
+	size_t avail_size = sizeof(u16) * (2 + num);
+	/* Used ring: flags+idx+ring[num], no avail_event */
 	size_t used_size =
-	    sizeof(u16) * 3 + sizeof(struct virtq_used_elem) * num;
+	    sizeof(u16) * 2 + sizeof(struct virtq_used_elem) * num;
 	return desc_size + avail_size + used_size + VRING_ALIGN * 2;
 }
 
@@ -181,12 +185,13 @@ struct virtq {
 	u16 num_free;
 	u16 avail_idx;
 	u16 used_idx;
+	bool ext_mem;
 	spinlock_t lock;
 	void *data[VIRTQ_SIZE];
 };
 
 struct virtq *virtq_create(struct virtio_mmio_regs *regs, u16 queue_idx,
-			   u16 num);
+			   u16 num, void *ext_mem);
 void virtq_destroy(struct virtq *vq);
 int virtq_add_buf(struct virtq *vq, struct virtq_buf *in_bufs, int n_in,
 		  struct virtq_buf *out_bufs, int n_out, void *token);

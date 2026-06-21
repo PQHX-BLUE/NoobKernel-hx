@@ -3,10 +3,11 @@
 #include <sync/barrier.h>
 #include <hal/plic.h>
 #include <hal/riscv.h>
+#include <mm/vm.h>
 #include <config.h>
 
 #define VIRTIO_MMIO_MAGIC 0x74726976
-#define VIRTIO_MMIO_VERSION 2
+#define VIRTIO_MMIO_VERSION 1
 
 #define VIRTIO_REG_MAGIC_VALUE 0x000
 #define VIRTIO_REG_VERSION 0x004
@@ -66,7 +67,7 @@ int virtio_mmio_probe(struct virtio_mmio_regs *regs, u32 irqno)
 		return -1;
 	}
 
-	if (version != VIRTIO_MMIO_VERSION) {
+	if (version != 1 && version != 2) {
 		warnf("virtio_mmio: unsupported version %d", version);
 		return -1;
 	}
@@ -101,38 +102,75 @@ int virtio_mmio_init(struct virtio_device *dev)
 
 	dev->device_id = virtio_read_reg(dev, VIRTIO_REG_DEVICE_ID);
 	dev->vendor_id = virtio_read_reg(dev, VIRTIO_REG_VENDOR_ID);
+	dev->version = virtio_read_reg(dev, VIRTIO_REG_VERSION);
 
-	infof("virtio_mmio_init: device initialized, id=%d", dev->device_id);
+	infof("virtio_mmio_init: device initialized, id=%d version=%u",
+	      dev->device_id, dev->version);
 	return 0;
 }
 
-int virtio_negotiate_features(struct virtio_device *dev, u32 required,
-			      u32 rejected)
+int virtio_negotiate_features(struct virtio_device *dev, u64 required,
+			      u64 rejected)
 {
-	u32 device_features = virtio_read_reg(dev, VIRTIO_REG_DEVICE_FEATURES);
+	u64 device_features = 0;
 
-	u32 driver_features = device_features & ~rejected;
-	driver_features |= required;
+	/* read bank 0 (bits 0-31) */
+	mmio_write32(&dev->regs->device_features_sel, 0);
+	u32 dev_feat_lo = mmio_read32(&dev->regs->device_features);
+	device_features = dev_feat_lo;
 
-	virtio_write_reg(dev, VIRTIO_REG_DRIVER_FEATURES, driver_features);
+	/* read bank 1 (bits 32-63). On transitional devices,
+	 * bank selection works even with version==1. */
+	mmio_write32(&dev->regs->device_features_sel, 1);
+	u32 dev_feat_hi = mmio_read32(&dev->regs->device_features);
+	device_features |= (u64)dev_feat_hi << 32;
+
+	infof("virtio: device features lo=0x%08x hi=0x%08x (full=0x%016llx)",
+	      dev_feat_lo, dev_feat_hi, device_features);
+
+	/* driver supports: device features minus rejected, plus required */
+	u64 driver_features = (device_features & ~rejected) | required;
+
+	infof("virtio: driver features = 0x%016llx", driver_features);
+
+	/* write bank 0 (bits 0-31) */
+	mmio_write32(&dev->regs->driver_features_sel, 0);
+	mmio_write32(&dev->regs->driver_features,
+		     (u32)(driver_features & 0xffffffff));
+
+	/* write bank 1 (bits 32-63) unconditionally. If the device
+	 * doesn't support bank selection, the sel write is ignored
+	 * and this just overwrites bank 0 with the upper bits —
+	 * harmless since upper bits are 0 for legacy-only devices. */
+	mmio_write32(&dev->regs->driver_features_sel, 1);
+	mmio_write32(&dev->regs->driver_features,
+		     (u32)(driver_features >> 32));
+
 	dev->negotiated_features = driver_features;
 
-	virtio_set_status(dev,
-			  virtio_get_status(dev) | VIRTIO_CONFIG_S_FEATURES_OK);
+	/* barrier: ensure driver features are visible before FEATURES_OK */
 	mb();
 
-	u32 status = virtio_get_status(dev);
+	/* append FEATURES_OK to status and verify */
+	u32 status = mmio_read32(&dev->regs->status);
+	mmio_write32(&dev->regs->status, status | VIRTIO_CONFIG_S_FEATURES_OK);
+	mb();
+
+	status = mmio_read32(&dev->regs->status);
 	if (!(status & VIRTIO_CONFIG_S_FEATURES_OK)) {
-		errorf("virtio_negotiate_features: FEATURES_OK not set");
-		virtio_set_status(dev, VIRTIO_CONFIG_S_FAILED);
+		errorf("virtio: FEATURES_OK rejected (status=0x%x)", status);
+		errorf("virtio: device_features=0x%016llx driver_features=0x%016llx",
+		       device_features, driver_features);
+		mmio_write32(&dev->regs->status, VIRTIO_CONFIG_S_FAILED);
 		return -1;
 	}
 
-	infof("virtio_negotiate_features: negotiated=%x", driver_features);
+	infof("virtio: features negotiated OK (status=0x%x)", status);
 	return 0;
 }
 
-int virtio_setup_vq(struct virtio_device *dev, u32 vq_idx, u16 num)
+int virtio_setup_vq(struct virtio_device *dev, u32 vq_idx, u16 num,
+		    void *ext_mem)
 {
 	if (vq_idx >= 8) {
 		errorf("virtio_setup_vq: invalid vq_idx %d", vq_idx);
@@ -154,7 +192,7 @@ int virtio_setup_vq(struct virtio_device *dev, u32 vq_idx, u16 num)
 		return -1;
 	}
 
-	struct virtq *vq = virtq_create(dev->regs, vq_idx, num);
+	struct virtq *vq = virtq_create(dev->regs, vq_idx, num, ext_mem);
 	if (!vq) {
 		errorf("virtio_setup_vq: failed to create virtq");
 		return -1;
@@ -163,30 +201,51 @@ int virtio_setup_vq(struct virtio_device *dev, u32 vq_idx, u16 num)
 	virtio_write_reg(dev, VIRTIO_REG_QUEUE_NUM, num);
 	mb();
 
-	uintptr_t desc_pa = (uintptr_t)vq->descs;
-	uintptr_t avail_pa = (uintptr_t)vq->avail;
-	uintptr_t used_pa = (uintptr_t)vq->used;
+	uintptr_t desc_pa = va2pa(kpagetable, (uintptr_t)vq->descs);
+	uintptr_t avail_pa = va2pa(kpagetable, (uintptr_t)vq->avail);
+	uintptr_t used_pa = va2pa(kpagetable, (uintptr_t)vq->used);
 
-	virtio_write_reg(dev, VIRTIO_REG_QUEUE_DESC_LO,
-			 (u32)(desc_pa & 0xffffffff));
-	virtio_write_reg(dev, VIRTIO_REG_QUEUE_DESC_HI, (u32)(desc_pa >> 32));
-	virtio_write_reg(dev, VIRTIO_REG_QUEUE_AVAIL_LO,
-			 (u32)(avail_pa & 0xffffffff));
-	virtio_write_reg(dev, VIRTIO_REG_QUEUE_AVAIL_HI, (u32)(avail_pa >> 32));
-	virtio_write_reg(dev, VIRTIO_REG_QUEUE_USED_LO,
-			 (u32)(used_pa & 0xffffffff));
-	virtio_write_reg(dev, VIRTIO_REG_QUEUE_USED_HI, (u32)(used_pa >> 32));
-	mb();
-
-	virtio_write_reg(dev, VIRTIO_REG_QUEUE_READY, 1);
-	mb();
+	if (dev->negotiated_features & VIRTIO_F_VERSION_1) {
+		/* Modern (virtio 1.0): separate 64-bit addresses */
+		virtio_write_reg(dev, VIRTIO_REG_QUEUE_DESC_LO,
+				 (u32)(desc_pa & 0xffffffff));
+		mb();
+		virtio_write_reg(dev, VIRTIO_REG_QUEUE_DESC_HI,
+				 (u32)(desc_pa >> 32));
+		mb();
+		virtio_write_reg(dev, VIRTIO_REG_QUEUE_AVAIL_LO,
+				 (u32)(avail_pa & 0xffffffff));
+		mb();
+		virtio_write_reg(dev, VIRTIO_REG_QUEUE_AVAIL_HI,
+				 (u32)(avail_pa >> 32));
+		mb();
+		virtio_write_reg(dev, VIRTIO_REG_QUEUE_USED_LO,
+				 (u32)(used_pa & 0xffffffff));
+		mb();
+		virtio_write_reg(dev, VIRTIO_REG_QUEUE_USED_HI,
+				 (u32)(used_pa >> 32));
+		mb();
+		virtio_write_reg(dev, VIRTIO_REG_QUEUE_READY, 1);
+		mb();
+	} else {
+		/* Legacy mode: GuestPageSize(0x028) + QueueAlign(0x03c)
+		 * + QueuePFN(0x040). GuestPageSize is critical for QEMU
+		 * to correctly compute vring offsets from QueuePFN. */
+		virtio_write_reg(dev, 0x028, PAGE_SIZE);
+		mb();
+		virtio_write_reg(dev, 0x03c, VRING_ALIGN);
+		mb();
+		virtio_write_reg(dev, 0x040, (u32)(desc_pa >> 12));
+		mb();
+		infof("virtio_setup_vq: legacy pgsz=%x align=%x PFN=%x",
+		      PAGE_SIZE, VRING_ALIGN, (u32)(desc_pa >> 12));
+	}
 
 	dev->vqs[vq_idx] = vq;
 	dev->num_vqs++;
 
-	infof(
-	    "virtio_setup_vq: vq %d ready, num=%d, desc=%p, avail=%p, used=%p",
-	    vq_idx, num, desc_pa, avail_pa, used_pa);
+	infof("virtio_setup_vq: vq %d ready, num=%d, desc_pa=0x%llx avail_pa=0x%llx used_pa=0x%llx",
+	      vq_idx, num, (u64)desc_pa, (u64)avail_pa, (u64)used_pa);
 	return 0;
 }
 
