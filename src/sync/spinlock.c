@@ -1,5 +1,6 @@
 #include <sync/spinlock.h>
 #include <trap/trap.h>
+#include <arch/cpu.h>
 
 void spinlock_acquire_bare(spinlock_t *lock)
 {
@@ -18,7 +19,7 @@ void spinlock_acquire_bare(spinlock_t *lock)
 		    0) {
 			break;
 		}
-		asm volatile("wfi" ::: "memory");
+		arch_spin_hint();
 	}
 
 #ifdef SPINLOCK_DEBUG
