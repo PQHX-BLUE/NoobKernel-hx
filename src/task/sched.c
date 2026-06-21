@@ -3,11 +3,15 @@
 #include <misc/log.h>
 #include <trap/trap.h>
 #include <mm/kalloc.h>
+#include <hal/riscv.h>
 
 struct {
 	struct list_head queue;
 	spinlock_t lock;
 } __attribute__((aligned(CACHE_LINE_SIZE))) runq[CPU_NUM];
+
+static struct list_head sleep_timer_list;
+static spinlock_t sleep_timer_lock = SPINLOCK_INITIALIZER("sleep_timer");
 
 void init_runq()
 {
@@ -15,6 +19,7 @@ void init_runq()
 		INIT_LIST_HEAD(&runq[i].queue);
 		runq[i].lock = SPINLOCK_INITIALIZER("runq");
 	}
+	INIT_LIST_HEAD(&sleep_timer_list);
 }
 
 bool is_runq_empty(int hartid) { return list_empty(&runq[hartid].queue); }
@@ -42,7 +47,6 @@ struct proc *dequeue_proc(int hartid)
 
 void sched_yield()
 {
-	thiscpu()->need_resched = false;
 	struct cpu *c = thiscpu();
 	struct proc *p = c->proc;
 	if (p) {
@@ -55,10 +59,12 @@ void sched_yield()
 		default:
 			break;
 		}
-	} else
+	} else {
 		panic("null proc pointer in %s", __func__);
+	}
 
-	thiscpu()->proc = NULL;
+	/* c->proc is set inside context_switch_yield; clearing it here
+	 * creates a window where a nested timer IRQ → sched_yield panics */
 	context_switch_yield(p);
 }
 
@@ -79,6 +85,7 @@ void context_switch_yield(struct proc *old)
 	if (next != &c->idle) {
 		next->state = PROC_RUNNING;
 	}
+	c->need_resched = false;
 	c->proc = next;
 	spinlock_release(&next->lock);
 	context_switch(&old->ctx, &next->ctx);
@@ -99,6 +106,7 @@ void sleep(void *chan, spinlock_t *lock)
 		spinlock_release(lock);
 	}
 
+	// errorf("sleep: pid=%d chan=%p → SLEEPING, yielding", p->pid, chan);
 	sched_yield();
 
 	// errorf("sleep: pid=%d WOKE UP state=%d", p->pid, p->state);
@@ -130,4 +138,37 @@ void wakeup(void *chan)
 		}
 	}
 	spinlock_release(&proc_list_lock);
+}
+
+void check_sleep_timers(void)
+{
+	spinlock_acquire(&sleep_timer_lock);
+	struct list_head *pos, *n;
+	list_for_each_safe(pos, n, &sleep_timer_list) {
+		struct sleep_timer *t = list_entry(pos, struct sleep_timer, list);
+		if (arch_time_read() >= t->wakeup_time) {
+			list_del(&t->list);
+			wakeup(t->chan);
+			kfree(t);
+		}
+	}
+	spinlock_release(&sleep_timer_lock);
+}
+
+void cancel_sleep_timer(struct proc *p)
+{
+	spinlock_acquire(&sleep_timer_lock);
+	if (p->sleep_tmr) {
+		list_del(&p->sleep_tmr->list);
+		kfree(p->sleep_tmr);
+		p->sleep_tmr = NULL;
+	}
+	spinlock_release(&sleep_timer_lock);
+}
+
+void add_sleep_timer(struct sleep_timer *t)
+{
+	spinlock_acquire(&sleep_timer_lock);
+	list_add_tail(&t->list, &sleep_timer_list);
+	spinlock_release(&sleep_timer_lock);
 }
