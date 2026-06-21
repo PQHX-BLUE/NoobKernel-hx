@@ -60,12 +60,22 @@ static void pagetable_destroy_level(pagetable_t pagetable, int level)
 			}
 		}
 	} else {
-		/* level == 0: free leaf physical pages */
+		/* level == 0: free leaf physical pages.
+		 * Must check PM_BUDDY: TRAMPOLINE/SIGNAL_TRAMPOLINE
+		 * are mapped from kpagetable and belong to kernel static
+		 * memory — freeing them panics buddy_free. */
 		for (int i = 0; i < PTES_PER_PAGE; i++) {
 			pte_t pte = pagetable[i];
 			if (pte & PTE_M) {
 				void *leaf = (void *)PTE2PA(pte);
-				kfree_page(leaf);
+				struct page *pg = addr2page(leaf);
+				if (pg->flags & PM_BUDDY) {
+					if (pg->refs > 1) {
+						pg->refs--;
+					} else {
+						kfree_page(leaf);
+					}
+				}
 			}
 		}
 	}
@@ -95,6 +105,7 @@ int mappages(pagetable_t pagetable, uintptr_t va, uintptr_t pa, size_t npages,
 		return -ERANGE;
 	pte_t *pte;
 	perm &= 0x3f;
+	int pte_flags = perm | PTE_A | PTE_D;   /* A/D required for real hardware */
 	for (size_t i = 0; i < npages; i++) {
 		pte = va2pte(pagetable, va + i * PAGE_SIZE, true);
 		if (!pte)
@@ -102,7 +113,7 @@ int mappages(pagetable_t pagetable, uintptr_t va, uintptr_t pa, size_t npages,
 		if (*pte & PTE_M) {
 			return -EADDRINUSE;
 		}
-		*pte = PA2PTE(pa + i * PAGE_SIZE) | perm | PTE_M;
+		*pte = PA2PTE(pa + i * PAGE_SIZE) | pte_flags | PTE_M;
 	}
 	return 0;
 }
@@ -118,10 +129,12 @@ int unmappages(pagetable_t pagetable, uintptr_t vm, size_t npages)
 		if (*pte & PTE_M) {
 			void *leaf = (void *)PTE2PA(*pte);
 			struct page *pg = addr2page(leaf);
-			if (pg->refs > 1) {
-				pg->refs--;
-			} else {
-				kfree_page(leaf);
+			if (pg->flags & PM_BUDDY) {
+				if (pg->refs > 1) {
+					pg->refs--;
+				} else {
+					kfree_page(leaf);
+				}
 			}
 			*pte = 0;
 		} else {

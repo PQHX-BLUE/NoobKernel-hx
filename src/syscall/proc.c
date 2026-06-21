@@ -61,7 +61,7 @@ static int uvmcopy(pagetable_t old, pagetable_t new, uintptr_t start,
 			continue;
 
 		uintptr_t pa = PTE2PA(*pte);
-		int perm = PTE_FLAGS(*pte) & ~PTE_M;
+		int perm = PTE_HW_FLAGS(*pte);
 
 		/* COW: if page is writable, make it read-only in both
 		 * parent and child. Increment page->refs to track sharing. */

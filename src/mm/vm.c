@@ -31,17 +31,25 @@ uintptr_t va2pa(pagetable_t pagetable, uintptr_t va)
 	return page | (va & 0xFFFULL);
 }
 
+static inline int kmappages(pagetable_t pagetable, uintptr_t va, uintptr_t pa,
+			    size_t npages, int perm)
+{
+	return mappages(pagetable, va, pa, npages, (perm & ~PTE_U) | PTE_V);
+}
+
+static inline void devminit()
+{
+	if (kmappages(kpagetable, 0, 0, PM_START / PAGE_SIZE, PTE_R | PTE_W)) {
+		panic("mapping device memory");
+	}
+}
+
 /*
  * do_page_fault — handle user-space page faults.
  *
- * cause: LoadPageFault (13), StorePageFault (15), or InstructionPageFault (12)
- *
- * Logic:
- *  1. Look up VMA covering faddr — if none, check stack growth; else SIGSEGV
- *  2. Check VMA permissions against access type: Store->!W=SIGSEGV, Exec->!X=SIGILL
- *  3. COW: if PTE exists with M flag but no W, and VMA is writable
- *     (refs=1 -> re-enable W; refs>1 -> copy page, remap RW)
- *  4. Demand paging: if no PTE or no M flag, allocate zero page, map RW
+ * For child processes that inherited a COW pagetable but no VMA list,
+ * the stack auto-grow check catches stack faults.  COW break handles
+ * shared pages.  Demand-paging handles unmapped pages.
  */
 int do_page_fault(struct proc *p, uintptr_t faddr, int cause)
 {
@@ -60,26 +68,24 @@ int do_page_fault(struct proc *p, uintptr_t faddr, int cause)
 		/* No VMA: check if it's a stack growth page */
 		uintptr_t sp = p->tf ? p->tf->sp : USER_TOP;
 		if (va >= PAGE_ALIGN_DOWN(sp - PAGE_SIZE) && va < USER_TOP) {
-			/* auto-grow stack */
-			goto alloc_page;
+			/* auto-grow stack: bypass VMA permission checks */
+			goto handle_fault;
 		}
 		p->sig_pending |= (1ULL << SIGSEGV);
-		errorf("do_page_fault: no VMA for va=%p pid=%d", va, p->pid);
 		return -1;
 	}
 
 	if (cause == StorePageFault && !(vma->perm & PTE_W)) {
 		p->sig_pending |= (1ULL << SIGSEGV);
-		errorf("do_page_fault: write to non-writable VMA va=%p", va);
 		return -1;
 	}
 
 	if (cause == InstructionPageFault && !(vma->perm & PTE_X)) {
 		p->sig_pending |= (1ULL << SIGILL);
-		errorf("do_page_fault: exec on non-executable VMA va=%p", va);
 		return -1;
 	}
 
+handle_fault:
 	/* ── 3. Look up the existing PTE ── */
 	pte = va2pte(p->pagetable, va, false);
 
@@ -99,7 +105,7 @@ int do_page_fault(struct proc *p, uintptr_t faddr, int cause)
 				return 0;
 			}
 
-			/* Slow path: allocate new page, copy, decrement old refs */
+			/* Slow path: alloc new page, copy, decrement refs */
 			void *new_page = kzalloc_page();
 			if (!new_page) {
 				p->sig_pending |= (1ULL << SIGSEGV);
@@ -108,15 +114,14 @@ int do_page_fault(struct proc *p, uintptr_t faddr, int cause)
 			memcpy(new_page, (void *)old_pa, PAGE_SIZE);
 			pg->refs--;
 			*pte = PA2PTE((uintptr_t)new_page)
-			      | (PTE_FLAGS(*pte) | PTE_W | PTE_M);
+			      | (PTE_HW_FLAGS(*pte) | PTE_W | PTE_M | PTE_A | PTE_D);
 			sfence_vma();
 			return 0;
 		}
-		/* LoadPageFault on present PTE: shouldn't happen, but tolerate */
+		/* LoadPageFault on present PTE: tolerate */
 		return 0;
 	}
 
-alloc_page:
 	/* ── 4. Demand-paging: allocate and map a zero page ── */
 	{
 		void *page = kzalloc_page();
@@ -138,26 +143,13 @@ alloc_page:
 	}
 }
 
-static inline int kmappages(pagetable_t pagetable, uintptr_t va, uintptr_t pa,
-			    size_t npages, int perm)
-{
-	return mappages(pagetable, va, pa, npages, (perm & ~PTE_U) | PTE_V);
-}
-
-static inline void devminit()
-{
-	if (kmappages(kpagetable, 0, 0, PM_START / PAGE_SIZE, PTE_R | PTE_W)) {
-		panic("mapping device memory");
-	}
-}
-
 void kvminit()
 {
 	kpagetable = pagetable_create();
 
 	// 设备地址空间
 	devminit();
-	
+
 	// 内核text段
 	if (kmappages(kpagetable, KVM(s_text), (uintptr_t)s_text,
 		      ((uintptr_t)e_text - (uintptr_t)s_text) / PAGE_SIZE,
@@ -190,6 +182,11 @@ void kvminit()
 	if (!sigpage)
 		panic("kvminit: no mem for signal trampoline");
 	*(u32 *)sigpage = 0x00000073;
+	/* Mark as kernel-owned forever: this page is shared by every
+	 * user process pagetable via mappages().  Without a high refs
+	 * count, pagetable_destroy would free it on first process exit
+	 * and double-free when the second process exits. */
+	addr2page(sigpage)->refs = 0xFFFFFFFF;
 	if (kmappages(kpagetable, SIGNAL_TRAMPOLINE, (uintptr_t)sigpage, 1,
 		      PTE_R | PTE_X | PTE_G)) {
 		panic("mapping signal trampoline");
