@@ -71,6 +71,7 @@ int vma_remove(struct proc *proc, uintptr_t start, size_t length)
 		return -ENOENT; // 要求精确匹配（简化逻辑）
 
 	vma_unmap_pages(proc, start, length);
+	list_del(&vma->list);
 	vma_destroy(vma);
 	return 0;
 }
@@ -86,4 +87,10 @@ int vma_map_pages(struct proc *proc, struct vma *vma)
 int vma_unmap_pages(struct proc *proc, uintptr_t start, size_t length)
 {
 	return unmappages(proc->pagetable, start, length / PAGE_SIZE);
+}
+
+// vma_lookup — alias for vma_find, used by do_page_fault()
+struct vma *vma_lookup(struct proc *p, uintptr_t addr)
+{
+	return vma_find(p, addr);
 }

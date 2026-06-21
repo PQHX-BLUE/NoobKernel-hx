@@ -11,9 +11,9 @@
 #include <arch/mmu.h>
 #include <config.h>
 #include <mm/vm.h>
+#include <mm/vma.h>
+#include <ipc/signal.h>
 #include <syscall/syscall.h>
-
-void *watched_tf_pa;
 
 /* forward: from mm/pagetable.c — avoid double-include of PTE macros */
 extern pte_t *va2pte(pagetable_t pagetable, uintptr_t va, bool alloc);
@@ -138,7 +138,7 @@ void kerneltrap(struct ktrapframe *ktf)
 		      arch_trap_interrupt_id(scause), scause);
 	}
 
-	if (sched_enabled && thiscpu()->need_resched && thiscpu()->proc)
+	if (sched_enabled && thiscpu()->need_resched)
 		sched_yield();
 }
 
@@ -165,42 +165,20 @@ void usertrap(void)
 			**/
 			break;
 		case IllegalInstruction:
-			panic("user illegal instruction at %p", p->tf->epc);
+			/* Send SIGILL signal instead of panicking */
+			errorf("usertrap: user illegal instruction pid=%d at %p",
+			       p->pid, p->tf->epc);
+			p->sig_pending |= (1ULL << SIGILL);
+			usertrapret();
+			return;
 		case LoadPageFault:
-		case StorePageFault: {
-			uintptr_t faddr = arch_fault_addr_read();
-			if (do_page_fault(p, faddr, cause) < 0) {
-				p->sig_pending |= (1ULL << SIGSEGV);
-				/* diagnostic: read PTE on failure */
-				pte_t *pte = va2pte(p->pagetable, faddr, false);
-				if (pte && (*pte & PTE_V)) {
-					warnf("user %s page fault at %p, stval=%p "
-					      "PTE=%p flags=%c%c%c%c%c",
-					      cause == LoadPageFault ? "LOAD" : "STORE",
-					      p->tf->epc, faddr, *pte,
-					      (*pte & PTE_R) ? 'R' : '-',
-					      (*pte & PTE_W) ? 'W' : '-',
-					      (*pte & PTE_X) ? 'X' : '-',
-					      (*pte & PTE_U) ? 'U' : '-',
-					      (*pte & PTE_M) ? 'M' : '-');
-				} else if (pte) {
-					warnf("user %s page fault at %p, stval=%p "
-					      "PTE=%p (no V flag)",
-					      cause == LoadPageFault ? "LOAD" : "STORE",
-					      p->tf->epc, faddr, *pte);
-				} else {
-					warnf("user %s page fault at %p, stval=%p "
-					      "(no PTE)",
-					      cause == LoadPageFault ? "LOAD" : "STORE",
-					      p->tf->epc, faddr);
-				}
-			}
-			break;
-		}
+		case StorePageFault:
 		case InstructionPageFault: {
 			uintptr_t faddr = arch_fault_addr_read();
 			if (do_page_fault(p, faddr, cause) < 0) {
-				p->sig_pending |= (1ULL << SIGSEGV);
+				/* signal already set by do_page_fault */
+				usertrapret();
+				return;
 			}
 			break;
 		}
@@ -244,10 +222,9 @@ void usertrapret(void)
 	if (!p || !p->tf)
 		panic("usertrapret: no current user process");
 
-	/* Stack overflow guard check: magic at start of real kstack
-	 * (guard page lives at kstack bottom). */
+	/* Stack overflow guard check: magic at kstack bottom */
 	if (p->kstack) {
-		u32 *guard = (u32 *)((u8 *)p->kstack + PAGE_SIZE);
+		u32 *guard = (u32 *)p->kstack;
 		if (guard[0] != 0xDEADBEEF || guard[1] != 0xDEADBEEF)
 			panic("KSTACK OVERFLOW pid=%d comm=%s "
 			      "magic=%x %x", p->pid, p->comm,
@@ -256,21 +233,19 @@ void usertrapret(void)
 
 	/* Trapframe integrity check for pid=2 (autoinit parent).
 	 * epc must be in user code (0x10000-0x20000), sp in user
-	 * stack (USER_TOP - USTACK_SIZE .. USER_TOP).  Any deviation = corruption. */
+	 * stack (0x7FFF8000-0x80000000).  Any deviation = corruption. */
 	if (p->pid == 2) {
 		uintptr_t epc = p->tf->epc;
 		uintptr_t sp  = p->tf->sp;
 		if (epc < 0x10000 || epc > 0x20000 ||
-		    sp < USER_TOP - USTACK_SIZE || sp > USER_TOP)
+		    sp < 0x7FFF8000 || sp > 0x80000000)
 			panic("TRAPFRAME CORRUPTED pid=2: "
 			      "epc=%p sp=%p ra=%p a0=%p a7=%p",
 			      epc, sp, p->tf->ra, p->tf->a0, p->tf->a7);
 	}
 
-	check_and_deliver_signal(p);
-
 	p->tf->kernel_satp = ARCH_MMU_ROOT_MAKE(kpagetable);
-	p->tf->kernel_sp = (uintptr_t)p->kstack + PAGE_SIZE + KSTACK_SIZE;
+	p->tf->kernel_sp = (uintptr_t)p->kstack + KSTACK_SIZE;
 	p->tf->kernel_trap = (uintptr_t)usertrap;
 	p->tf->kernel_hartid = arch_cpu_id();
 

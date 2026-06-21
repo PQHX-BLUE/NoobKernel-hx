@@ -15,9 +15,10 @@
 // 信号返回跳板页
 #define SIGNAL_TRAMPOLINE (TRAPFRAME - PAGE_SIZE)
 
+struct proc;
+
 void kvminit();
 uintptr_t va2pa(pagetable_t pagetable, uintptr_t va);
-struct proc;
 int do_page_fault(struct proc *p, uintptr_t faddr, int cause);
 
 extern pagetable_t kpagetable;

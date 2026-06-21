@@ -43,3 +43,6 @@ int vma_map_pages(struct proc *proc, struct vma *vma);
 
 // 解除页表映射（调用 unmappages），但保留 VMA（用于 swap 或 lazy free）
 int vma_unmap_pages(struct proc *proc, uintptr_t start, size_t length);
+
+// 在进程中查找包含 addr 的 VMA（别名，与 vma_find 等价）
+struct vma *vma_lookup(struct proc *p, uintptr_t addr);
