@@ -5,13 +5,12 @@
 #include <mm/kalloc.h>
 #include <misc/string.h>
 
-struct pipe *pipe_alloc(int flags)
+struct pipe *pipe_alloc(void)
 {
 	struct pipe *pi = kzalloc(sizeof(*pi));
 	if (!pi)
 		return NULL;
 	pi->lock = SPINLOCK_INITIALIZER("pipe");
-	pi->nonblock = (flags & O_NONBLOCK) ? true : false;
 	pi->rchan = &pi->rpos;
 	pi->wchan = &pi->wpos;
 	return pi;
@@ -27,7 +26,7 @@ ssize_t pipe_read(struct file *file, void *buf, size_t count, loff_t *pos)
 			spinlock_release(&pi->lock);
 			return 0;
 		}
-		if (pi->nonblock) {
+		if (file && (file->f_flags & O_NONBLOCK)) {
 			spinlock_release(&pi->lock);
 			return -EAGAIN;
 		}
@@ -44,16 +43,13 @@ ssize_t pipe_read(struct file *file, void *buf, size_t count, loff_t *pos)
 	}
 
 	u32 avail = pi->wpos - pi->rpos;
-	size_t total = count < avail ? count : avail;
-	for (size_t i = 0; i < total; i++)
+	size_t n = count < avail ? count : avail;
+	for (size_t i = 0; i < n; i++)
 		((char *)buf)[i] = pi->buf[(pi->rpos + i) % PIPE_SIZE];
-	pi->rpos += total;
-
-	if (total > 0)
-		wakeup(pi->wchan);
+	pi->rpos += n;
 
 	spinlock_release(&pi->lock);
-	return total;
+	return n;
 }
 
 ssize_t pipe_write(struct file *file, const void *buf, size_t count,
@@ -68,7 +64,7 @@ ssize_t pipe_write(struct file *file, const void *buf, size_t count,
 				spinlock_release(&pi->lock);
 				return -EPIPE;
 			}
-			if (pi->nonblock) {
+			if (file && (file->f_flags & O_NONBLOCK)) {
 				spinlock_release(&pi->lock);
 				return -EAGAIN;
 			}
