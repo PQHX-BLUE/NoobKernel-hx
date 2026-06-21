@@ -50,7 +50,6 @@ extern int64_t sys_read(void);
 extern int64_t sys_openat(void);
 extern int64_t sys_close(void);
 extern void    sys_exit(void);
-extern void    sys_exit_group(void);
 extern int64_t sys_getpid(void);
 extern int64_t sys_getppid(void);
 extern int64_t sys_clone(void);
@@ -75,15 +74,10 @@ extern int64_t sys_times(void);
 extern int64_t sys_nanosleep(void);
 extern int64_t sys_mmap(void);
 extern int64_t sys_munmap(void);
-extern int64_t sys_mprotect(void);
-extern int64_t sys_madvise(void);
 extern int64_t sys_dup(void);
 extern int64_t sys_dup2(void);
 extern int64_t sys_writev(void);
 extern int64_t sys_futex(void);
-
-extern int64_t sys_set_tid_address(void);
-extern int64_t sys_set_robust_list(void);
 
 void sys_shutdown(void)
 {
@@ -152,7 +146,8 @@ void syscall_dispatch(void)
 		sys_exit();
 		return;
 	case SYS_exit_group:
-		sys_exit_group();
+		/* 终止同 tgid 的所有线程（简化实现：先只终止当前线程） */
+		sys_exit();
 		return;
 	case SYS_getpid:   ret = sys_getpid();  break;
 	case SYS_getppid:  ret = sys_getppid();  break;
@@ -171,8 +166,8 @@ void syscall_dispatch(void)
 	/* memory */
 	case SYS_brk:      ret = sys_brk();    	break;
 	case SYS_mmap:     ret = sys_mmap();       break;
-	case SYS_mprotect: ret = sys_mprotect();   break;
-	case SYS_madvise:  ret = sys_madvise(); break;
+	case SYS_mprotect: ret = stub_ok();     break;
+	case SYS_madvise:  ret = stub_ok();     break;
 	case SYS_munmap:   ret = sys_munmap();         break;
 
 	/* timer */
@@ -187,15 +182,19 @@ void syscall_dispatch(void)
 		tf->epc += 4;
 		return;
 	case SYS_uname:        ret = sys_uname(); break;
-	case SYS_futex:        ret = sys_futex(); break;
 
 	/* custom */
 	case SYS_shutdown:
 		sys_shutdown();
 		return;
 
-	case SYS_set_tid_address: ret = sys_set_tid_address(); break;
-	case SYS_set_robust_list: ret = sys_set_robust_list(); break;
+	case SYS_set_tid_address: {
+		struct proc *p = thiscpu()->proc;
+		p->child_tidp = arg_ptr(0);
+		ret = p->pid;
+		break;
+	}
+	case SYS_set_robust_list: ret = stub_ok(); break;
 	case SYS_rt_sigprocmask: ret = stub_ok(); break;
 	case SYS_rt_sigsuspend: ret = stub_ok(); break;
 	case SYS_getuid:  ret = 0; break;
