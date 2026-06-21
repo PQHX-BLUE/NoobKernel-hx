@@ -71,7 +71,6 @@ int vma_remove(struct proc *proc, uintptr_t start, size_t length)
 		return -ENOENT; // 要求精确匹配（简化逻辑）
 
 	vma_unmap_pages(proc, start, length);
-	list_del(&vma->list);
 	vma_destroy(vma);
 	return 0;
 }

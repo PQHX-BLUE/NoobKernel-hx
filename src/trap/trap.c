@@ -17,6 +17,7 @@
 
 /* forward: from mm/pagetable.c — avoid double-include of PTE macros */
 extern pte_t *va2pte(pagetable_t pagetable, uintptr_t va, bool alloc);
+extern void check_and_deliver_signal(struct proc *p);
 
 extern void virtio_blk_isr(void);
 
@@ -221,6 +222,9 @@ void usertrapret(void)
 
 	if (!p || !p->tf)
 		panic("usertrapret: no current user process");
+
+	/* Check and deliver pending signals before returning to userspace */
+	check_and_deliver_signal(p);
 
 	/* Stack overflow guard check: magic at kstack bottom */
 	if (p->kstack) {
