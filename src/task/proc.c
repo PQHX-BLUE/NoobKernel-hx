@@ -129,6 +129,21 @@ void free_proc(struct proc *p)
 			struct vma *vma = list_entry(pos, struct vma, list);
 			vma_remove(p, vma->start, vma->length);
 		}
+		/*
+		 * Clear TRAMPOLINE / SIGNAL_TRAMPOLINE / TRAPFRAME PTEs
+		 * BEFORE pagetable_destroy so it won't kfree_page() them.
+		 * TRAMPOLINE and SIGNAL_TRAMPOLINE belong to kpagetable
+		 * (kernel-owned), and TRAPFRAME is freed explicitly below.
+		 */
+		pte_t *tf_pte = va2pte(p->pagetable, TRAPFRAME, false);
+		if (tf_pte && (*tf_pte & PTE_M))
+			*tf_pte = 0;
+		pte_t *tr_pte = va2pte(p->pagetable, TRAMPOLINE, false);
+		if (tr_pte && (*tr_pte & PTE_M))
+			*tr_pte = 0;
+		pte_t *st_pte = va2pte(p->pagetable, SIGNAL_TRAMPOLINE, false);
+		if (st_pte && (*st_pte & PTE_M))
+			*st_pte = 0;
 		pagetable_destroy(p->pagetable);
 	}
 

@@ -10,7 +10,6 @@
 #include <mm/vm.h>
 #include <mm/kalloc.h>
 #include <mm/bcache.h>
-#include <mm/pagecache.h>
 #include <task/kthread.h>
 #include <task/sched.h>
 #include <fs/vfs.h>
@@ -129,8 +128,6 @@ void main(u64 hartid, void *_)
 		infof("blk_init done");
 		bcache_init();
 		infof("bcache_init done");
-		page_cache_init();
-		infof("page_cache_init done");
 		virtio_init();
 		infof("virtio_init done");
 		uart_out_flush();
