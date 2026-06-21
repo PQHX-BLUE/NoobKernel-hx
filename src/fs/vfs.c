@@ -9,7 +9,6 @@
 static struct {
 	struct list_head fs_list;
 	struct list_head mount_list;
-	struct list_head super_list;
 	spinlock_t lock;
 	struct mount *root_mount;
 } vfs_state;
@@ -18,7 +17,6 @@ void vfs_init(void)
 {
 	INIT_LIST_HEAD(&vfs_state.fs_list);
 	INIT_LIST_HEAD(&vfs_state.mount_list);
-	INIT_LIST_HEAD(&vfs_state.super_list);
 	vfs_state.lock = SPINLOCK_INITIALIZER("vfs");
 	vfs_state.root_mount = NULL;
 
@@ -120,9 +118,12 @@ struct super_block *vfs_mount(struct file_system_type *fs_type, dev_t dev,
 		return sb;
 	}
 
-	spinlock_acquire(&vfs_state.lock);
-	list_add(&sb->s_list, &vfs_state.super_list);
-	spinlock_release(&vfs_state.lock);
+	int reg_ret = super_register(sb);
+	if (reg_ret < 0) {
+		warnf("vfs_mount: super_register failed for dev %d:%d, ret=%d",
+		      MAJOR(dev), MINOR(dev), reg_ret);
+		return PTR((long)reg_ret);
+	}
 
 	infof("mounted filesystem '%s' on device %d:%d", fs_type->name,
 	      MAJOR(dev), MINOR(dev));
@@ -135,9 +136,7 @@ int vfs_umount(struct super_block *sb)
 		return -EINVAL;
 	}
 
-	spinlock_acquire(&vfs_state.lock);
-	list_del(&sb->s_list);
-	spinlock_release(&vfs_state.lock);
+	super_unregister(sb);
 
 	if (sb->s_type && sb->s_type->kill_sb) {
 		sb->s_type->kill_sb(sb);
@@ -317,6 +316,11 @@ struct file *vfs_open(const char *path, u32 flags)
 		}
 	}
 
+	if (!dentry->d_inode) {
+		dentry_put(dentry);
+		return PTR(-ENOENT);
+	}
+
 	struct file *file = file_open(dentry, flags);
 	if (IS_ERR(file)) {
 		dentry_put(dentry);
@@ -437,26 +441,31 @@ int vfs_unlink(const char *path)
 
 	struct dentry *dentry = vfs_path_lookup(NULL, path, LOOKUP_FOLLOW);
 	if (IS_ERR(dentry)) {
+		printf("vfs_unlink: lookup FAIL '%s' err=%d\n", path, (int)PTR_ERR(dentry));
 		return PTR_ERR(dentry);
 	}
 
 	if (!dentry->d_inode) {
+		printf("vfs_unlink: no inode '%s'\n", path);
 		dentry_put(dentry);
 		return -ENOENT;
 	}
 
 	if (S_ISDIR(dentry->d_inode->i_mode)) {
+		printf("vfs_unlink: is dir '%s'\n", path);
 		dentry_put(dentry);
 		return -EISDIR;
 	}
 
 	if (!dentry->d_parent || !dentry->d_parent->d_inode) {
+		printf("vfs_unlink: no parent '%s'\n", path);
 		dentry_put(dentry);
 		return -ENOENT;
 	}
 
 	if (!dentry->d_parent->d_inode->i_op ||
 	    !dentry->d_parent->d_inode->i_op->unlink) {
+		printf("vfs_unlink: no unlink op '%s'\n", path);
 		dentry_put(dentry);
 		return -ENOSYS;
 	}
@@ -464,11 +473,13 @@ int vfs_unlink(const char *path)
 	int ret = dentry->d_parent->d_inode->i_op->unlink(
 	    dentry->d_parent->d_inode, dentry);
 	if (ret < 0) {
+		printf("vfs_unlink: fs unlink FAIL '%s' ret=%d\n", path, ret);
 		dentry_put(dentry);
 		return ret;
 	}
 
 	dentry_delete(dentry);
+	printf("vfs_unlink: OK '%s'\n", path);
 	return 0;
 }
 

@@ -253,8 +253,6 @@ static struct super_block *ext4_mount(struct file_system_type *type,
 	root->d_inode = root_inode;
 	sb->s_root = root;
 
-	super_register(sb);
-
 	infof("ext4: mounted successfully");
 	return sb;
 }

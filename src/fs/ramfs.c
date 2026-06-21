@@ -451,7 +451,6 @@ static struct super_block *ramfs_mount(struct file_system_type *fs_type,
 	root_inode->i_refcnt++;
 
 	sb->s_root = root_dentry;
-	super_register(sb);
 
 	return sb;
 }
