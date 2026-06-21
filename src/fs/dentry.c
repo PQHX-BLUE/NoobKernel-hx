@@ -52,13 +52,13 @@ struct dentry *dentry_alloc(struct dentry *parent, struct super_block *sb,
 {
 	struct dentry *dentry = kmem_cache_alloc(&dentry_cache);
 	if (!dentry) {
-		return PTR(-ENOMEM);
+		return PTR(ENOMEM);
 	}
 
 	char *name_copy = kmalloc(strlen(name) + 1);
 	if (!name_copy) {
 		kmem_cache_free(dentry);
-		return PTR(-ENOMEM);
+		return PTR(ENOMEM);
 	}
 	strcpy(name_copy, name);
 
@@ -126,16 +126,37 @@ void dentry_free(struct dentry *dentry)
 	kmem_cache_free(dentry);
 }
 
+struct dentry_match_arg {
+	struct super_block *sb;
+	struct dentry *parent;
+	struct qstr *name;
+};
+
+static int dentry_match(void *value, void *arg)
+{
+	struct dentry *d = value;
+	struct dentry_match_arg *ma = arg;
+	return d->d_sb == ma->sb && d->d_parent == ma->parent &&
+	       d->d_name.len == ma->name->len &&
+	       memcmp(d->d_name.name, ma->name->name, ma->name->len) == 0;
+}
+
 struct dentry *dentry_lookup(struct super_block *sb, struct dentry *parent,
 			     struct qstr *name)
 {
 	spinlock_acquire(&dentry_state.lock);
 
 	u32 key = dentry_hash_key(sb, parent, name);
+	struct dentry_match_arg arg = { sb, parent, name };
 	struct dentry *dentry =
-	    hashtable_lookup(&dentry_state.ht, (void *)(uintptr_t)key);
+	    hashtable_lookup_match(&dentry_state.ht, (void *)(uintptr_t)key,
+				   dentry_match, &arg);
 
 	spinlock_release(&dentry_state.lock);
+
+	if (dentry) {
+		dentry_get(dentry);
+	}
 
 	return dentry;
 }
@@ -147,6 +168,11 @@ void dentry_put(struct dentry *dentry)
 	}
 
 	spinlock_acquire(&dentry->d_lock);
+	if (dentry->d_refcnt == 0) {
+		spinlock_release(&dentry->d_lock);
+		// errorf("dcache refcount underflow on %s!", dentry->d_name.name);
+		return;
+	}
 	dentry->d_refcnt--;
 
 	if (dentry->d_refcnt == 0) {
@@ -209,7 +235,18 @@ void dentry_delete(struct dentry *dentry)
 		}
 	}
 
-	dentry_free(dentry);
+	spinlock_acquire(&dentry_state.lock);
+	hashtable_delete(&dentry_state.ht,
+			 (void *)(uintptr_t)dentry_hash_key(
+			     dentry->d_sb, dentry->d_parent, &dentry->d_name));
+	spinlock_release(&dentry_state.lock);
+
+	if (dentry->d_inode) {
+		inode_put(dentry->d_inode);
+		dentry->d_inode = NULL;
+	}
+
+	dentry_put(dentry);
 }
 
 struct dentry *dentry_root(struct super_block *sb)
@@ -223,7 +260,7 @@ struct dentry *dentry_root(struct super_block *sb)
 
 	if (dentry_insert(root) != 0) {
 		dentry_free(root);
-		return PTR(-EEXIST);
+		return PTR(EEXIST);
 	}
 
 	return root;
