@@ -45,6 +45,7 @@ typedef u64 time_t;
 #define S_IWOTH 0002
 #define S_IXOTH 0001
 
+#define O_ACCMODE 00000003
 #define O_RDONLY 00000000
 #define O_WRONLY 00000001
 #define O_RDWR 00000002
@@ -100,3 +101,34 @@ static inline void qstr_init(struct qstr *qstr, char *name)
 		qstr->len++;
 	qstr->hash = hash_string(name, qstr->len);
 }
+
+struct kstat {
+	u64 st_dev;
+	u64 st_ino;
+	u32 st_mode;
+	u32 st_nlink;
+	u32 st_uid;
+	u32 st_gid;
+	u64 st_rdev;
+	u64 __pad1;
+	s64 st_size;
+	s32 st_blksize;
+	s32 __pad2;
+	s64 st_blocks;
+	s64 st_atime_sec;
+	s64 st_atime_nsec;
+	s64 st_mtime_sec;
+	s64 st_mtime_nsec;
+	s64 st_ctime_sec;
+	s64 st_ctime_nsec;
+	u32 __unused4;
+	u32 __unused5;
+};
+
+struct linux_dirent64 {
+	u64  d_ino;
+	s64  d_off;
+	u16  d_reclen;
+	u8   d_type;
+	char d_name[];
+};

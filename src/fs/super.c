@@ -33,7 +33,7 @@ struct super_block *super_alloc(struct file_system_type *type, dev_t dev)
 {
 	struct super_block *sb = kmem_cache_alloc(&super_cache);
 	if (!sb) {
-		return PTR(-ENOMEM);
+		return PTR(ENOMEM);
 	}
 
 	sb->s_dev = dev;

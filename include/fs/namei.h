@@ -28,13 +28,9 @@ struct nameidata {
 
 struct dentry *vfs_path_lookup(struct dentry *base, const char *path,
 			       u32 flags);
-struct dentry *vfs_path_lookup_create(struct dentry *base, const char *path,
-				      umode_t mode, u32 flags);
 int vfs_path_walk(struct nameidata *nd, const char *path);
-int vfs_link_path_walk(struct nameidata *nd, const char *name, u32 len);
 struct dentry *vfs_lookup_one_len(struct dentry *base, const char *name,
 				  u32 len);
-int vfs_do_lookup(struct nameidata *nd);
 struct path {
 	struct dentry *dentry;
 	struct inode *inode;

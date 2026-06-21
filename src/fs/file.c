@@ -4,12 +4,9 @@
 #include <misc/log.h>
 #include <misc/errno.h>
 #include <misc/complier.h>
-#include <misc/string.h>
 #include <mm/slab.h>
 #include <mm/kalloc.h>
-#include <mm/pagecache.h>
 #include <sync/spinlock.h>
-#include <config.h>
 
 static struct kmem_cache file_cache;
 
@@ -148,51 +145,25 @@ ssize_t file_read(struct file *file, void *buf, size_t count)
 		return -EISDIR;
 	}
 
-	struct inode *inode = file->f_inode;
-	size_t total = 0;
-
-	/* Snapshot f_pos under lock, then release before I/O */
 	spinlock_acquire(&file->f_lock);
+
 	loff_t pos = file->f_pos;
-	spinlock_release(&file->f_lock);
-
-	while (total < count && pos < inode->i_size) {
-		uintptr_t page_off = pos & ~(PAGE_SIZE - 1);
-		size_t page_pos = pos & (PAGE_SIZE - 1);
-		size_t chunk = PAGE_SIZE - page_pos;
-		if (chunk > count - total)
-			chunk = count - total;
-		if (pos + chunk > inode->i_size)
-			chunk = inode->i_size - pos;
-
-		struct page_cache_entry *pce = page_cache_get(inode, page_off);
-		if (!pce)
-			return total > 0 ? (ssize_t)total : -ENOMEM;
-
-		/* Populate page from backing store if not yet up to date */
-		if (!pce->uptodate) {
-			loff_t read_pos = page_off;
-			ssize_t ret = file->f_op->read(file, pce->data,
-						       PAGE_SIZE, &read_pos);
-			if (ret < 0) {
-				page_cache_put(pce);
-				return total > 0 ? (ssize_t)total : ret;
-			}
-			pce->uptodate = true;
-		}
-
-		memcpy((u8 *)buf + total, (u8 *)pce->data + page_pos, chunk);
-		page_cache_put(pce);
-		total += chunk;
-		pos += chunk;
+	if (pos >= file->f_inode->i_size) {
+		spinlock_release(&file->f_lock);
+		return 0;
 	}
 
-	/* Commit updated position */
-	spinlock_acquire(&file->f_lock);
-	file->f_pos = pos;
-	spinlock_release(&file->f_lock);
+	if (pos + count > file->f_inode->i_size) {
+		count = file->f_inode->i_size - pos;
+	}
 
-	return (ssize_t)total;
+	ssize_t ret = file->f_op->read(file, buf, count, &pos);
+	if (ret > 0) {
+		file->f_pos = pos;
+	}
+
+	spinlock_release(&file->f_lock);
+	return ret;
 }
 
 ssize_t file_write(struct file *file, const void *buf, size_t count)
@@ -217,58 +188,24 @@ ssize_t file_write(struct file *file, const void *buf, size_t count)
 		return -EISDIR;
 	}
 
-	struct inode *inode = file->f_inode;
-	size_t total = 0;
-
-	/* Snapshot f_pos under lock, then release before I/O */
 	spinlock_acquire(&file->f_lock);
+
 	loff_t pos = file->f_pos;
+
 	if (file->f_flags & O_APPEND) {
-		pos = inode->i_size;
+		pos = file->f_inode->i_size;
 	}
-	spinlock_release(&file->f_lock);
 
-	while (total < count) {
-		uintptr_t page_off = pos & ~(PAGE_SIZE - 1);
-		size_t page_pos = pos & (PAGE_SIZE - 1);
-		size_t chunk = PAGE_SIZE - page_pos;
-		if (chunk > count - total)
-			chunk = count - total;
-
-		struct page_cache_entry *pce = page_cache_get(inode, page_off);
-		if (!pce)
-			return total > 0 ? (ssize_t)total : -ENOMEM;
-
-		/* Read-modify-write for partial pages: populate
-		 * surrounding data from backing store first.
-		 * Full-page overwrites can skip this as all bytes
-		 * will be replaced.
-		 */
-		if (!pce->uptodate && chunk < PAGE_SIZE &&
-		    file->f_op->read) {
-			loff_t read_pos = page_off;
-			file->f_op->read(file, pce->data, PAGE_SIZE,
-					 &read_pos);
-			pce->uptodate = true;
+	ssize_t ret = file->f_op->write(file, buf, count, &pos);
+	if (ret > 0) {
+		file->f_pos = pos;
+		if (pos > file->f_inode->i_size) {
+			file->f_inode->i_size = pos;
 		}
-
-		memcpy((u8 *)pce->data + page_pos, (const u8 *)buf + total,
-		       chunk);
-		pce->uptodate = true;
-		page_cache_mark_dirty(pce);
-		page_cache_put(pce);
-		total += chunk;
-		pos += chunk;
 	}
 
-	/* Commit updated position and inode size */
-	spinlock_acquire(&file->f_lock);
-	file->f_pos = pos;
-	if (pos > inode->i_size)
-		inode->i_size = pos;
 	spinlock_release(&file->f_lock);
-
-	return (ssize_t)total;
+	return ret;
 }
 
 loff_t file_lseek(struct file *file, loff_t offset, int whence)

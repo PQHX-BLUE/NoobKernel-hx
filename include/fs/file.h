@@ -32,7 +32,6 @@ struct address_space_operations {
 
 struct address_space {
 	struct inode *host;
-	struct list_head pages;          /* list of page_cache_entry */
 	struct address_space_operations *a_ops;
 	void *private_data;
 	spinlock_t lock;
