@@ -144,7 +144,7 @@ void brelse(struct buf *b)
 	b->refcnt--;
 	if (b->refcnt == 0) {
 		list_del(&b->lru);
-		list_add_tail(&b->lru, &bcache.lru_list);
+		list_add(&b->lru, &bcache.lru_list);
 	}
 	spinlock_release(&bcache.lock);
 }
