@@ -8,6 +8,7 @@
 #include <misc/complier.h>
 #include <misc/string.h>
 #include <mm/kalloc.h>
+#include <task/proc.h>
 
 static int vfs_get_name(const char *path, char *name, u32 *len)
 {
@@ -44,15 +45,15 @@ static struct dentry *vfs_lookup_single(struct dentry *base, const char *name,
 					u32 len)
 {
 	if (!base || !name || len == 0) {
-		return PTR(-EINVAL);
+		return PTR(EINVAL);
 	}
 
 	if (!base->d_inode || !S_ISDIR(base->d_inode->i_mode)) {
-		return PTR(-ENOTDIR);
+		return PTR(ENOTDIR);
 	}
 
 	if (!base->d_inode->i_op || !base->d_inode->i_op->lookup) {
-		return PTR(-ENOSYS);
+		return PTR(ENOSYS);
 	}
 
 	struct qstr qstr;
@@ -75,6 +76,11 @@ static struct dentry *vfs_lookup_single(struct dentry *base, const char *name,
 	if (IS_ERR(result)) {
 		dentry_free(dentry);
 		return result;
+	}
+
+	if (!result) {
+		dentry_free(dentry);
+		return PTR(ENOENT);
 	}
 
 	if (result != dentry) {
@@ -106,10 +112,13 @@ int vfs_path_walk(struct nameidata *nd, const char *path)
 
 	char name[NAME_MAX + 1];
 	u32 len;
+	int first = 1;
 
 	while (*path) {
 		int ret = vfs_get_name(path, name, &len);
 		if (ret < 0) {
+			if (!first)
+				dentry_put(dentry);
 			return ret;
 		}
 
@@ -118,7 +127,11 @@ int vfs_path_walk(struct nameidata *nd, const char *path)
 		} else if (strcmp(name, "..") == 0) {
 			nd->last_type = LAST_DOTDOT;
 			if (dentry->d_parent && dentry->d_parent != dentry) {
-				dentry = dentry->d_parent;
+				struct dentry *parent = dentry->d_parent;
+				dentry_get(parent);
+				if (!first)
+					dentry_put(dentry);
+				dentry = parent;
 			}
 		} else {
 			nd->last_type = LAST_NORM;
@@ -126,12 +139,16 @@ int vfs_path_walk(struct nameidata *nd, const char *path)
 			struct dentry *next =
 			    vfs_lookup_single(dentry, name, len);
 			if (IS_ERR(next)) {
+				if (!first)
+					dentry_put(dentry);
 				return PTR_ERR(next);
 			}
 
-			dentry_put(dentry);
+			if (!first)
+				dentry_put(dentry);
 			dentry = next;
 		}
+		first = 0;
 
 		path += len;
 		path = vfs_skip_slashes(path);
@@ -157,13 +174,22 @@ int vfs_path_walk(struct nameidata *nd, const char *path)
 struct dentry *vfs_path_lookup(struct dentry *base, const char *path, u32 flags)
 {
 	if (!path) {
-		return PTR(-EINVAL);
+		return PTR(EINVAL);
 	}
 
-	if (!base) {
+	/* absolute paths always start from the root */
+	if (path[0] == '/') {
 		base = vfs_get_root();
 		if (!base) {
-			return PTR(-ENOENT);
+			return PTR(ENOENT);
+		}
+	} else if (!base) {
+		base = thiscpu()->proc->pwd;
+		if (!base) {
+			base = vfs_get_root();
+		}
+		if (!base) {
+			return PTR(ENOENT);
 		}
 	}
 
@@ -179,9 +205,61 @@ struct dentry *vfs_path_lookup(struct dentry *base, const char *path, u32 flags)
 	int ret = vfs_path_walk(&nd, path);
 	if (ret < 0) {
 		dentry_put(base);
-		return PTR((long)ret);
+		return PTR(-(long)ret);
 	}
 
+	/* follow symlinks (max 8 hops) */
+	int follow = 0;
+	while (nd.inode && S_ISLNK(nd.inode->i_mode) && follow < 8) {
+		if (!nd.inode->i_op || !nd.inode->i_op->readlink)
+			break;
+
+		char target[PATH_MAX];
+		int len = nd.inode->i_op->readlink(nd.inode, target,
+						   PATH_MAX - 1);
+		if (len <= 0)
+			break;
+		target[len] = '\0';
+
+		struct dentry *sym_dentry = nd.dentry;
+		struct dentry *new_base;
+
+		if (target[0] == '/') {
+			/* absolute symlink: restart from root */
+			new_base = vfs_get_root();
+		} else {
+			/* relative symlink: resolve from symlink's parent */
+			new_base = sym_dentry->d_parent;
+		}
+		if (!new_base) {
+			ret = -ENOENT;
+			break;
+		}
+
+		dentry_get(new_base);
+		struct nameidata nd2;
+		nd2.dentry = new_base;
+		nd2.inode = new_base->d_inode;
+		nd2.flags = flags;
+		nd2.last_type = LAST_NORM;
+		nd2.depth = 0;
+
+		ret = vfs_path_walk(&nd2, target);
+		dentry_put(new_base);
+		if (ret < 0)
+			break;
+
+		dentry_put(nd.dentry);
+		nd.dentry = nd2.dentry;
+		nd.inode = nd2.inode;
+		follow++;
+	}
+
+	dentry_put(base);
+	if (ret < 0) {
+		dentry_put(nd.dentry);
+		return PTR(-(long)ret);
+	}
 	return nd.dentry;
 }
 
@@ -189,7 +267,7 @@ struct dentry *vfs_lookup_one_len(struct dentry *base, const char *name,
 				  u32 len)
 {
 	if (!base || !name || len == 0) {
-		return PTR(-EINVAL);
+		return PTR(EINVAL);
 	}
 
 	return vfs_lookup_single(base, name, len);
@@ -203,7 +281,10 @@ int vfs_path_parent(struct dentry *base, const char *path, struct path *parent,
 	}
 
 	if (!base) {
-		base = vfs_get_root();
+		base = thiscpu()->proc->pwd;
+		if (!base) {
+			base = vfs_get_root();
+		}
 		if (!base) {
 			return -ENOENT;
 		}
