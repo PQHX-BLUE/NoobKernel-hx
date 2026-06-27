@@ -700,6 +700,9 @@ int64_t sys_execve(void)
 					 &info, interp_base, path);
 
 	/* ── 9. set trapframe for user-space entry ── */
+
+		/* ── 8.5. set brk to end of data segment ── */
+		p->brk = PAGE_ALIGN_UP(info.max_va);
 	p->tf->epc = (interp_base && info.has_interp) ? info.interp_entry
 						       : info.entry;
 	p->tf->sp = sp;
