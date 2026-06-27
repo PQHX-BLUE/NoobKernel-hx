@@ -88,6 +88,8 @@ static void run_execve_variant(const char *root, const char *variant)
 }
 
 /* ---- test table ---- */
+
+/* ---- test table ---- */
 static const struct {
 	const char *name;
 	int enabled;   /* 1 = implemented, 0 = not yet */
@@ -130,35 +132,6 @@ static const struct {
 	{"waitpid",     1},
 };
 
-/* ---- busybox test table (Phase 1: standalone commands) ---- */
-static const struct {
-	const char *applet;
-	const char *args;
-	int enabled;
-} busybox_tests[] = {
-	{"cal",       0, 1},
-	{"clear",     0, 1},
-	{"date",      0, 1},
-	{"df",        0, 1},
-	{"dmesg",     0, 1},
-	{"du",        0, 1},
-	{"basename",  "/aaa/bbb", 1},
-	{"dirname",   "/aaa/bbb", 1},
-	{"expr",      "1 + 1", 1},
-	{"false",     0, 1},
-	{"true",      0, 1},
-	{"which",     "ls", 1},
-	{"uname",     0, 1},
-	{"uptime",    0, 1},
-	{"printf",    "abc\\n", 1},
-	{"ps",        0, 1},
-	{"pwd",       0, 1},
-	{"free",      0, 1},
-	{"ls",        0, 1},
-	{"sleep",     "1", 1},
-	{0},
-};
-
 static const char *libc_roots[] = {"/musl", "/glibc", 0};
 
 /* build "/musl/basic/brk" into buf[128], returns buf */
@@ -171,7 +144,6 @@ static char *mkpath(char *buf, const char *root, const char *name)
 }
 
 #define NTESTS (int)(sizeof(basic_tests)/sizeof(basic_tests[0]))
-#define NBBTESTS (int)((sizeof(busybox_tests)/sizeof(busybox_tests[0])) - 1)
 
 void _start(void)
 {
@@ -182,11 +154,9 @@ void _start(void)
 	for (int l = 0; libc_roots[l]; l++) {
 		const char *root = libc_roots[l];
 
-		/* run each libc group in a fresh child process so dentry
-		 * refcount churn from one group does not affect the next */
+		/* run basic group in a fresh child process */
 		long pid = sc(NR_clone, 0, 0, 0, 0, 0);
 		if (pid == 0) {
-			/* child: chdir to <root>/basic, run tests, exit */
 			sc(NR_chdir, (long)root, 0, 0, 0, 0);
 			sc(NR_chdir, (long)"basic", 0, 0, 0, 0);
 
@@ -195,7 +165,6 @@ void _start(void)
 			puts(" ####\n");
 
 			for (int i = 0; i < NTESTS; i++) {
-				/* pass basename — CWD already at <root>/basic */
 				mkpath(path, root, basic_tests[i].name);
 				if (basic_tests[i].enabled) {
 					if (strncmp(basic_tests[i].name, "execve_", 7) == 0) {
@@ -214,20 +183,22 @@ void _start(void)
 			puts(" ####\n\n");
 			sc(NR_exit, 0, 0, 0, 0, 0);
 		}
-
-		/* parent: wait for group child to finish */
 		if (pid > 0) {
 			int s = 0;
 			sc(NR_wait4, pid, (long)&s, 0, 0, 0);
 		}
 
-		/* ---- busybox test group (use sh -c wrapper) ---- */
+		/* ---- busybox test: run busybox_testcode.sh ---- */
 		{
-			char bb[128];
+			char bb[128], script[128];
 			scpy(scpy(bb, root), "/busybox");
+			scpy(scpy(script, root), "/busybox_testcode.sh");
 
 			long fd = sc(NR_openat, -100, (long)bb, 0, 0, 0);
-			if (fd < 0) {
+			long fd2 = sc(NR_openat, -100, (long)script, 0, 0, 0);
+			if (fd < 0 || fd2 < 0) {
+				if (fd >= 0) sc(NR_close, fd, 0, 0, 0, 0);
+				if (fd2 >= 0) sc(NR_close, fd2, 0, 0, 0, 0);
 				puts("#### OS COMP TEST GROUP START busybox-");
 				puts(root + 1);
 				puts(" ####\n#### SKIPPED busybox-");
@@ -237,46 +208,19 @@ void _start(void)
 				puts(" ####\n");
 			} else {
 				sc(NR_close, fd, 0, 0, 0, 0);
-				puts("#### OS COMP TEST GROUP START busybox-");
-				puts(root + 1);
-				puts(" ####\n");
+				sc(NR_close, fd2, 0, 0, 0, 0);
 
-				for (int i = 0; i < NBBTESTS; i++) {
-					if (!busybox_tests[i].applet) break;
-					if (!busybox_tests[i].enabled) {
-						puts("  skip: ");
-						puts(busybox_tests[i].applet);
-						puts("\n");
-						continue;
-					}
-
-					puts("  run: busybox ");
-					puts(busybox_tests[i].applet);
-					puts("\n");
-
-					puts("========== START busybox_");
-					puts(busybox_tests[i].applet);
-					puts(" ==========\n");
-
-					long pid2 = sc(NR_clone, 0, 0, 0, 0, 0);
-					if (pid2 == 0) {
-						sc(NR_chdir, (long)root, 0, 0, 0, 0);
-						long av[4] = {(long)"sh", (long)"-c", (long)"busybox cal", 0};
-						sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
-						sc(NR_exit, 1, 0, 0, 0, 0);
-					}
-					if (pid2 > 0) {
-						int s = 0;
-						sc(NR_wait4, pid2, (long)&s, 0, 0, 0);
-					}
-					puts("========== END busybox_");
-					puts(busybox_tests[i].applet);
-					puts(" ==========\n");
+				long pid2 = sc(NR_clone, 0, 0, 0, 0, 0);
+				if (pid2 == 0) {
+					long av[4] = {(long)"busybox", (long)"sh",
+					    (long)"busybox_testcode.sh", 0};
+					sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+					sc(NR_exit, 1, 0, 0, 0, 0);
 				}
-
-				puts("#### OS COMP TEST GROUP END busybox-");
-				puts(root + 1);
-				puts(" ####\n");
+				if (pid2 > 0) {
+					int s = 0;
+					sc(NR_wait4, pid2, (long)&s, 0, 0, 0);
+				}
 			}
 		}
 	}

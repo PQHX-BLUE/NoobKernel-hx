@@ -484,7 +484,7 @@ static uintptr_t create_elf_tables(pagetable_t pagetable,
 	uintptr_t data_off = sp;
 
 	/* helper: convert buffer position → user-space address */
-#define USR_ADDR(bufpos) ((uintptr_t)(data_off + ((bufpos) - (uintptr_t)kbuf)))
+#define USR_ADDR(bufpos) ((uintptr_t)(sp + table_bytes + ((bufpos) - (uintptr_t)p)))
 
 	/* pre-compute user-space addresses */
 	uintptr_t argv_usr[32], envp_usr[32];
@@ -530,14 +530,6 @@ static uintptr_t create_elf_tables(pagetable_t pagetable,
 		      table_bytes, str_used);
 
 	/* ── 9. copyout: strings first (at sp + table_bytes), then table (at sp) ── */
-	warnf("[DEBUG-bb42] execve sp=%p argc=%d envc=%d table_bytes=%zu str_used=%zu",
-	      sp, argc, envc, table_bytes, str_used);
-	warnf("[DEBUG-bb42] USR_ADDR(argv[0])=%p, str_user_addr=%p argv0_usr=%p",
-	      (void *)USR_ADDR(argv_bufpos[0]), (void *)(sp + table_bytes),
-	      (void *)argv_usr[0]);
-	for (int i = 0; i < argc; i++)
-		warnf("[DEBUG-bb42] argv[%d]='%s' bufpos=%p usr=%p",
-		      i, argv_saved[i], (void *)argv_bufpos[i], (void *)argv_usr[i]);
 	copyout(pagetable, sp, kbuf, table_bytes);
 	copyout(pagetable, sp + table_bytes, p, str_used);
 

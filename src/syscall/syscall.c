@@ -137,6 +137,8 @@ void syscall_dispatch(void)
 	case SYS_mkdirat:    ret = sys_mkdirat();     		break;
 	case SYS_unlinkat:   ret = sys_unlinkat();    		break;
 	case SYS_linkat:     ret = stub_enosys(); 		break;
+	case SYS_fcntl:      ret = stub_ok();     		break;
+	case SYS_ioctl:      ret = stub_ok();     		break;
 	case SYS_umount2:    ret = sys_umount2();     		break;
 	case SYS_mount:      ret = sys_mount();       		break;
 	case SYS_fstat:      ret = sys_fstat(); 		break;
