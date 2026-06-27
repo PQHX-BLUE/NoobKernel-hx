@@ -87,14 +87,11 @@ static void run_execve_variant(const char *root, const char *variant)
 	if (pid < 0) { puts("CLONE_ERR "); }
 }
 
-/* ---- test table ---- */
-
-/* ---- test table ---- */
+/* ---- basic test table ---- */
 static const struct {
 	const char *name;
-	int enabled;   /* 1 = implemented, 0 = not yet */
+	int enabled;
 } basic_tests[] = {
-	/* ---- implemented ---- */
 	{"brk",    		1},
 	{"write",  		1},
 	{"getpid", 		1},
@@ -132,9 +129,43 @@ static const struct {
 	{"waitpid",     1},
 };
 
+/* ---- busybox test table (musl only, sh -c wrapper) ---- */
+static const struct {
+	const char *applet;
+	const char *args;	/* NULL = no args */
+	int enabled;
+} busybox_tests[] = {
+	/* -- independent commands -- */
+	{"ash",         "-c exit", 1},
+	{"sh",          "-c exit", 1},
+	{"basename",    "/aaa/bbb", 1},
+	{"dirname",     "/aaa/bbb", 1},
+	{"cal",         0, 1},
+	{"clear",       0, 1},
+	{"date",        0, 1},
+	{"df",          0, 1},
+	{"dmesg",       0, 1},
+	{"du",          0, 1},
+	{"expr",        "1 + 1", 1},
+	{"false",       0, 1},
+	{"true",        0, 1},
+	{"which",       "ls", 1},
+	{"uname",       0, 1},
+	{"uptime",      0, 1},
+	{"printf",      "abc\\n", 1},
+	{"ps",          0, 1},
+	{"pwd",         0, 1},
+	{"free",        0, 1},
+	{"ls",          0, 1},
+	{"sleep",       "1", 1},
+	{0, 0, 0},
+};
+
 static const char *libc_roots[] = {"/musl", "/glibc", 0};
 
-/* build "/musl/basic/brk" into buf[128], returns buf */
+#define NTESTS (int)(sizeof(basic_tests)/sizeof(basic_tests[0]))
+#define NBBTESTS (int)((sizeof(busybox_tests)/sizeof(busybox_tests[0])) - 1)
+
 static char *mkpath(char *buf, const char *root, const char *name)
 {
 	char *p = scpy(buf, root);
@@ -142,8 +173,6 @@ static char *mkpath(char *buf, const char *root, const char *name)
 	p = scpy(p, name);
 	return buf;
 }
-
-#define NTESTS (int)(sizeof(basic_tests)/sizeof(basic_tests[0]))
 
 void _start(void)
 {
@@ -188,40 +217,67 @@ void _start(void)
 			sc(NR_wait4, pid, (long)&s, 0, 0, 0);
 		}
 
-		/* ---- busybox test: run busybox_testcode.sh ---- */
-		{
-			char bb[128], script[128];
+		/* ---- busybox test: sh -c wrapper (musl only) ---- */
+		if (root[1] != 'g') {
+			char bb[128];
 			scpy(scpy(bb, root), "/busybox");
-			scpy(scpy(script, root), "/busybox_testcode.sh");
 
-			long fd = sc(NR_openat, -100, (long)bb, 0, 0, 0);
-			long fd2 = sc(NR_openat, -100, (long)script, 0, 0, 0);
-			if (fd < 0 || fd2 < 0) {
-				if (fd >= 0) sc(NR_close, fd, 0, 0, 0, 0);
-				if (fd2 >= 0) sc(NR_close, fd2, 0, 0, 0, 0);
-				puts("#### OS COMP TEST GROUP START busybox-");
-				puts(root + 1);
-				puts(" ####\n#### SKIPPED busybox-");
-				puts(root + 1);
-				puts(" ####\n#### OS COMP TEST GROUP END busybox-");
-				puts(root + 1);
-				puts(" ####\n");
-			} else {
-				sc(NR_close, fd, 0, 0, 0, 0);
-				sc(NR_close, fd2, 0, 0, 0, 0);
+			puts("#### OS COMP TEST GROUP START busybox-musl ####\n");
+
+			for (int i = 0; i < NBBTESTS; i++) {
+				const char *app = busybox_tests[i].applet;
+				if (!app) break;
+				if (!busybox_tests[i].enabled) {
+					puts("  skip: "); puts(app); puts("\n");
+					continue;
+				}
+
+				puts("  run: busybox "); puts(app); puts("\n");
+				puts("========== START busybox_");
+				puts(app); puts(" ==========\n");
 
 				long pid2 = sc(NR_clone, 0, 0, 0, 0, 0);
 				if (pid2 == 0) {
-					long av[4] = {(long)"busybox", (long)"sh",
-					    (long)"busybox_testcode.sh", 0};
-					sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+					sc(NR_chdir, (long)root, 0, 0, 0, 0);
+					const char *arg = busybox_tests[i].args;
+					if (arg) {
+						char cmd[256];
+						char *p = cmd;
+						char *pre = "./busybox ";
+						while (*pre) *p++ = *pre++;
+						const char *a = app;
+						while (*a) *p++ = *a++;
+						*p++ = ' ';
+						const char *b = arg;
+						while (*b) *p++ = *b++;
+						*p = 0;
+						long av[5] = {(long)"busybox", (long)"sh",
+						    (long)"-c", (long)cmd, 0};
+						sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+					} else {
+						char cmd[256];
+						char *p = cmd;
+						char *pre = "./busybox ";
+						while (*pre) *p++ = *pre++;
+						const char *a = app;
+						while (*a) *p++ = *a++;
+						*p = 0;
+						long av[5] = {(long)"busybox", (long)"sh",
+						    (long)"-c", (long)cmd, 0};
+						sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+					}
+					puts("FAIL: execve\n");
 					sc(NR_exit, 1, 0, 0, 0, 0);
 				}
 				if (pid2 > 0) {
 					int s = 0;
 					sc(NR_wait4, pid2, (long)&s, 0, 0, 0);
 				}
+				puts("========== END busybox_");
+				puts(app); puts(" ==========\n");
 			}
+
+			puts("#### OS COMP TEST GROUP END busybox-musl ####\n");
 		}
 	}
 
