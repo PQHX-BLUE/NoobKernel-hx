@@ -217,12 +217,16 @@ void _start(void)
 			sc(NR_wait4, pid, (long)&s, 0, 0, 0);
 		}
 
-		/* ---- busybox test: sh -c wrapper (musl only) ---- */
-		if (root[1] != 'g') {
+		/* ---- busybox test ---- */
+		{
 			char bb[128];
 			scpy(scpy(bb, root), "/busybox");
+			const char *label = (root[1] == 'g') ? "glibc" : "musl";
+			int is_glibc = (root[1] == 'g');
 
-			puts("#### OS COMP TEST GROUP START busybox-musl ####\n");
+			puts("#### OS COMP TEST GROUP START busybox-");
+			puts(label);
+			puts(" ####\n");
 
 			for (int i = 0; i < NBBTESTS; i++) {
 				const char *app = busybox_tests[i].applet;
@@ -240,27 +244,26 @@ void _start(void)
 				if (pid2 == 0) {
 					sc(NR_chdir, (long)root, 0, 0, 0, 0);
 					const char *arg = busybox_tests[i].args;
-					if (arg) {
-						char cmd[256];
-						char *p = cmd;
-						char *pre = "./busybox ";
-						while (*pre) *p++ = *pre++;
-						const char *a = app;
-						while (*a) *p++ = *a++;
-						*p++ = ' ';
-						const char *b = arg;
-						while (*b) *p++ = *b++;
-						*p = 0;
-						long av[5] = {(long)"busybox", (long)"sh",
-						    (long)"-c", (long)cmd, 0};
-						sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+					/* glibc: direct execve (sh -c broken), musl: sh -c wrapper */
+					if (is_glibc) {
+						/* execve(bb, {"busybox", applet, arg, 0}) */
+						if (arg) {
+							long av[4] = {(long)"busybox", (long)app,
+							    (long)arg, 0};
+							sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+						} else {
+							long av[3] = {(long)"busybox", (long)app, 0};
+							sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+						}
 					} else {
+						/* musl: sh -c wrapper */
 						char cmd[256];
 						char *p = cmd;
 						char *pre = "./busybox ";
 						while (*pre) *p++ = *pre++;
 						const char *a = app;
 						while (*a) *p++ = *a++;
+						if (arg) { *p++ = ' '; const char *b = arg; while (*b) *p++ = *b++; }
 						*p = 0;
 						long av[5] = {(long)"busybox", (long)"sh",
 						    (long)"-c", (long)cmd, 0};
@@ -277,7 +280,9 @@ void _start(void)
 				puts(app); puts(" ==========\n");
 			}
 
-			puts("#### OS COMP TEST GROUP END busybox-musl ####\n");
+			puts("#### OS COMP TEST GROUP END busybox-");
+			puts(label);
+			puts(" ####\n");
 		}
 	}
 
