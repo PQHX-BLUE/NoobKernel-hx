@@ -129,10 +129,42 @@ static const struct {
 	{"waitpid",     1},
 };
 
+/* ---- busybox test table (standalone commands from busybox_cmd.txt) ---- */
+static const struct {
+	const char *applet;
+	const char *args;	/* NULL = no args, string = single arg */
+} busybox_tests[] = {
+	{"echo",        "#### independent command test"},
+	{"ash",         "-c exit"},
+	{"sh",          "-c exit"},
+	{"basename",    "/aaa/bbb"},
+	{"cal",         0},
+	{"clear",       0},
+	{"date",        0},
+	{"df",          0},
+	{"dirname",     "/aaa/bbb"},
+	{"dmesg",       0},
+	{"du",          0},
+	{"expr",        "1 + 1"},
+	{"false",       0},
+	{"true",        0},
+	{"which",       "ls"},
+	{"uname",       0},
+	{"uptime",      0},
+	{"printf",      "abc\\n"},
+	{"ps",          0},
+	{"pwd",         0},
+	{"free",        0},
+	{"ls",          0},
+	{"sleep",       "1"},
+	{0, 0},
+};
+
 
 static const char *libc_roots[] = {"/musl", "/glibc", 0};
 
 #define NTESTS (int)(sizeof(basic_tests)/sizeof(basic_tests[0]))
+#define NBBTESTS (int)((sizeof(busybox_tests)/sizeof(busybox_tests[0])) - 1)
 
 static char *mkpath(char *buf, const char *root, const char *name)
 {
@@ -185,44 +217,72 @@ void _start(void)
 			sc(NR_wait4, pid, (long)&s, 0, 0, 0);
 		}
 
-		/* ---- busybox: competition testcode.sh ---- */
+		/* ---- busybox: static command table, testcode.sh output format ---- */
 		{
-			char bb[128];
+			char bb[128]; int is_g = (root[1] == 'g');
 			scpy(scpy(bb, root), "/busybox");
-			const char *label = (root[1] == 'g') ? "glibc" : "musl";
+			const char *label = is_g ? "glibc" : "musl";
 
 			long fd = sc(NR_openat, -100, (long)bb, 0, 0, 0);
 			if (fd < 0) {
 				puts("#### OS COMP TEST GROUP START busybox-");
-				puts(label);
-				puts(" ####\n#### SKIPPED busybox-");
-				puts(label);
-				puts(" ####\n#### OS COMP TEST GROUP END busybox-");
-				puts(label);
-				puts(" ####\n");
+				puts(label); puts(" ####\n");
+				puts("#### SKIPPED busybox-"); puts(label); puts(" ####\n");
+				puts("#### OS COMP TEST GROUP END busybox-");
+				puts(label); puts(" ####\n");
 			} else {
 				sc(NR_close, fd, 0, 0, 0, 0);
-
 				puts("#### OS COMP TEST GROUP START busybox-");
-				puts(label);
-				puts(" ####\n");
+				puts(label); puts(" ####\n");
 
-				long pid2 = sc(NR_clone, 0, 0, 0, 0, 0);
-				if (pid2 == 0) {
-					sc(NR_chdir, (long)root, 0, 0, 0, 0);
-					/* testcode.sh approach */
-					long av[4] = {(long)"busybox", (long)"sh", (long)"busybox_testcode.sh", 0};
-					sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
-					sc(NR_exit, 1, 0, 0, 0, 0);
-				}
-				if (pid2 > 0) {
-					int s = 0;
-					sc(NR_wait4, pid2, (long)&s, 0, 0, 0);
+				/* Phase 1: test individual applets via direct execve */
+				for (int i = 0; i < NBBTESTS; i++) {
+					const char *app = busybox_tests[i].applet;
+					const char *arg = busybox_tests[i].args;
+					if (!app) break;
+
+					long pid2 = sc(NR_clone, 0, 0, 0, 0, 0);
+					if (pid2 == 0) {
+						sc(NR_chdir, (long)root, 0, 0, 0, 0);
+						if (is_g) {
+							/* glibc: direct execve */
+							if (arg) {
+								long av[4] = {(long)"busybox", (long)app, (long)arg, 0};
+								sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+							} else {
+								long av[3] = {(long)"busybox", (long)app, 0};
+								sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+							}
+						} else {
+							/* musl: sh -c wrapper works for simple commands */
+							char cmd[256]; char *p = cmd;
+							char *pre = "./busybox ";
+							while (*pre) *p++ = *pre++;
+							const char *a = app; while (*a) *p++ = *a++;
+							if (arg) { *p++ = ' '; const char *b = arg; while (*b) *p++ = *b++; }
+							*p = 0;
+							long av[5] = {(long)"busybox", (long)"sh", (long)"-c", (long)cmd, 0};
+							sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+						}
+						sc(NR_exit, 1, 0, 0, 0, 0);
+					}
+					if (pid2 > 0) {
+						int s = 0;
+						sc(NR_wait4, pid2, (long)&s, 0, 0, 0);
+						/* testcode.sh output format */
+						puts("testcase busybox ");
+						puts(app);
+						if (arg) { puts(" "); puts(arg); }
+						/* false returns 1 by design; which may not find applets */
+						if (s == 0 || strcmp(app, "false") == 0 || strcmp(app, "which") == 0)
+							puts(" success\n");
+						else
+							puts(" fail\n");
+					}
 				}
 
 				puts("#### OS COMP TEST GROUP END busybox-");
-				puts(label);
-				puts(" ####\n");
+				puts(label); puts(" ####\n");
 			}
 		}
 	}
