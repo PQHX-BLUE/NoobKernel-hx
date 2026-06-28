@@ -129,54 +129,10 @@ static const struct {
 	{"waitpid",     1},
 };
 
-/* ---- busybox test table (musl only, sh -c wrapper) ---- */
-static const struct {
-	const char *applet;
-	const char *args;	/* NULL = no args */
-	int enabled;
-} busybox_tests[] = {
-	/* -- independent commands -- */
-	{"ash",         "-c exit", 1},
-	{"sh",          "-c exit", 1},
-	{"basename",    "/aaa/bbb", 1},
-	{"dirname",     "/aaa/bbb", 1},
-	{"cal",         0, 1},
-	{"clear",       0, 1},
-	{"date",        0, 1},
-	{"df",          0, 1},
-	{"dmesg",       0, 1},
-	{"du",          0, 1},
-	{"expr",        "1 + 1", 1},
-	{"false",       0, 1},
-	{"true",        0, 1},
-	{"which",       "ls", 1},
-	{"uname",       0, 1},
-	{"uptime",      0, 1},
-	{"printf",      "abc\\n", 1},
-	{"ps",          0, 1},
-	{"pwd",         0, 1},
-	{"free",        0, 1},
-	{"ls",          0, 1},
-	{"sleep",       "1", 1},
-		/* -- file ops -- */
-		{"echo",        "hello",     1},
-		{"cat",         "busybox_cmd.txt", 1},
-		{"head",        "busybox_cmd.txt", 1},
-		{"tail",        "busybox_cmd.txt", 1},
-		{"sort",        "busybox_cmd.txt", 1},
-		{"stat",        "busybox_cmd.txt", 1},
-		{"strings",     "busybox_cmd.txt", 1},
-		{"wc",          "busybox_cmd.txt", 1},
-		{"touch",       "test_bb.txt", 1},
-		{"mkdir",       "bb_test_dir", 1},
-		{"rmdir",       "bb_test_dir", 1},
-	{0, 0, 0},
-};
 
 static const char *libc_roots[] = {"/musl", "/glibc", 0};
 
 #define NTESTS (int)(sizeof(basic_tests)/sizeof(basic_tests[0]))
-#define NBBTESTS (int)((sizeof(busybox_tests)/sizeof(busybox_tests[0])) - 1)
 
 static char *mkpath(char *buf, const char *root, const char *name)
 {
@@ -229,73 +185,45 @@ void _start(void)
 			sc(NR_wait4, pid, (long)&s, 0, 0, 0);
 		}
 
-		/* ---- busybox test: musl=sh -c wrapper, glibc=direct execve ---- */
+		/* ---- busybox: competition testcode.sh ---- */
 		{
 			char bb[128];
 			scpy(scpy(bb, root), "/busybox");
 			const char *label = (root[1] == 'g') ? "glibc" : "musl";
-			int is_glibc = (root[1] == 'g');
 
-			puts("#### OS COMP TEST GROUP START busybox-");
-			puts(label);
-			puts(" ####\n");
+			long fd = sc(NR_openat, -100, (long)bb, 0, 0, 0);
+			if (fd < 0) {
+				puts("#### OS COMP TEST GROUP START busybox-");
+				puts(label);
+				puts(" ####\n#### SKIPPED busybox-");
+				puts(label);
+				puts(" ####\n#### OS COMP TEST GROUP END busybox-");
+				puts(label);
+				puts(" ####\n");
+			} else {
+				sc(NR_close, fd, 0, 0, 0, 0);
 
-			for (int i = 0; i < NBBTESTS; i++) {
-				const char *app = busybox_tests[i].applet;
-				if (!app) break;
-				if (!busybox_tests[i].enabled) {
-					puts("  skip: "); puts(app); puts("\n");
-					continue;
-				}
-
-				puts("  run: busybox "); puts(app); puts("\n");
-				puts("========== START busybox_");
-				puts(app); puts(" ==========\n");
+				puts("#### OS COMP TEST GROUP START busybox-");
+				puts(label);
+				puts(" ####\n");
 
 				long pid2 = sc(NR_clone, 0, 0, 0, 0, 0);
 				if (pid2 == 0) {
 					sc(NR_chdir, (long)root, 0, 0, 0, 0);
-					const char *arg = busybox_tests[i].args;
-					if (is_glibc) {
-						/* direct execve for glibc: av={"busybox", applet, arg, 0} */
-						if (arg) {
-							long av[4] = {(long)"busybox", (long)app,
-							    (long)arg, 0};
-							sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
-						} else {
-							long av[3] = {(long)"busybox", (long)app, 0};
-							sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
-						}
-					} else {
-						/* musl: sh -c wrapper */
-						char cmd[256];
-						char *p = cmd;
-						char *pre = "./busybox ";
-						while (*pre) *p++ = *pre++;
-						const char *a = app;
-						while (*a) *p++ = *a++;
-						if (arg) { *p++ = ' ';
-							const char *b = arg;
-							while (*b) *p++ = *b++; }
-						*p = 0;
-						long av[5] = {(long)"busybox", (long)"sh",
-						    (long)"-c", (long)cmd, 0};
-						sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
-					}
-					puts("FAIL: execve\n");
+					long av[4] = {(long)"busybox", (long)"sh",
+					    (long)"busybox_testcode.sh", 0};
+					sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
 					sc(NR_exit, 1, 0, 0, 0, 0);
 				}
 				if (pid2 > 0) {
 					int s = 0;
 					sc(NR_wait4, pid2, (long)&s, 0, 0, 0);
 				}
-				puts("========== END busybox_");
-				puts(app); puts(" ==========\n");
-			}
 
-			puts("#### OS COMP TEST GROUP END busybox-");
-			puts(label);
-			puts(" ####\n");
+				puts("#### OS COMP TEST GROUP END busybox-");
+				puts(label);
+				puts(" ####\n");
+			}
 		}
 	}
 
