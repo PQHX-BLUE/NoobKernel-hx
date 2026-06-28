@@ -741,7 +741,7 @@ int64_t sys_wait4(void)
 	uintptr_t status_va = arg_ptr(1);
 	int options = arg_int(2);
 
-	while (1) {
+while (1) {
 		struct list_head *pos, *n;
 		list_for_each_safe(pos, n, &p->children)
 		{
@@ -750,11 +750,11 @@ int64_t sys_wait4(void)
 			if (child->state == PROC_ZOMBIE &&
 			    (target_pid == -1 || target_pid == child->pid)) {
 				int pid = child->pid;
-				int exit_code = child->exit_code;
+				int status = (child->exit_code << 8);
 				if (status_va) {
 					if (copyout(p->pagetable, status_va,
-						    &exit_code,
-						       sizeof(exit_code))) {
+						    &status,
+						       sizeof(status))) {
 						list_del(&child->sibling);
 						child->parent = NULL;
 						free_proc(child);
