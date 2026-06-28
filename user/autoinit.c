@@ -129,35 +129,59 @@ static const struct {
 	{"waitpid",     1},
 };
 
-/* ---- busybox test table (standalone commands from busybox_cmd.txt) ---- */
+/* ---- busybox test table ---- */
 static const struct {
 	const char *applet;
-	const char *args;	/* NULL = no args, string = single arg */
+	const char *args;
+	int use_sh;	/* 1 = use sh -c wrapper (for redirections, pipe, etc.) */
 } busybox_tests[] = {
-	{"echo",        "#### independent command test"},
-	{"ash",         "-c exit"},
-	{"sh",          "-c exit"},
-	{"basename",    "/aaa/bbb"},
-	{"cal",         0},
-	{"clear",       0},
-	{"date",        0},
-	{"df",          0},
-	{"dirname",     "/aaa/bbb"},
-	{"dmesg",       0},
-	{"du",          0},
-	{"expr",        "1 + 1"},
-	{"false",       0},
-	{"true",        0},
-	{"which",       "ls"},
-	{"uname",       0},
-	{"uptime",      0},
-	{"printf",      "abc\\n"},
-	{"ps",          0},
-	{"pwd",         0},
-	{"free",        0},
-	{"ls",          0},
-	{"sleep",       "1"},
-	{0, 0},
+	/* -- standalone, direct execve -- */
+	{"echo",        "#### independent command test", 0},
+	{"ash",         "-c exit", 0},
+	{"sh",          "-c exit", 0},
+	{"basename",    "/aaa/bbb", 0},
+	{"cal",         0, 0},
+	{"clear",       0, 0},
+	{"date",        0, 0},
+	{"df",          0, 0},
+	{"dirname",     "/aaa/bbb", 0},
+	{"dmesg",       0, 0},
+	{"du",          0, 0},
+	{"expr",        "1 + 1", 0},
+	{"false",       0, 0},
+	{"true",        0, 0},
+	{"which",       "ls", 0},
+	{"uname",       0, 0},
+	{"uptime",      0, 0},
+	{"printf",      "abc\\n", 0},
+	{"ps",          0, 0},
+	{"pwd",         0, 0},
+	{"free",        0, 0},
+	{"ls",          0, 0},
+	{"sleep",       "1", 0},
+	/* -- file ops (read existing files) -- */
+	{"cat",         "busybox_cmd.txt", 0},
+	{"head",        "busybox_cmd.txt", 0},
+	{"tail",        "busybox_cmd.txt", 0},
+	{"wc",          "busybox_cmd.txt", 0},
+	{"strings",     "busybox_cmd.txt", 0},
+	{"stat",        "busybox_cmd.txt", 0},
+	{"grep",        "hello busybox_cmd.txt", 0},
+	{"cut",         "-c 3 busybox_cmd.txt", 0},
+	{"od",          "busybox_cmd.txt", 0},
+	{"hexdump",     "-C busybox_cmd.txt", 0},
+	{"md5sum",      "busybox_cmd.txt", 0},
+	{"find",        "-name busybox_cmd.txt", 0},
+	/* -- file ops (need write / create) -- */
+	{"mkdir",       "bb_test_dir", 0},
+	{"rmdir",       "bb_test_dir", 0},
+	{"echo",        "#### file opration test", 0},
+	/* -- Layer 2: need sh -c wrapper for redirections -- */
+	{"touch",       "test_bb.txt", 1},
+	{"cp",          "busybox_cmd.txt bbcopy.txt", 1},
+	{"mv",          "bbcopy.txt bbmoved.txt", 1},
+	{"rm",          "bbmoved.txt", 1},
+	{0, 0, 0},
 };
 
 
@@ -241,11 +265,36 @@ void _start(void)
 					const char *arg = busybox_tests[i].args;
 					if (!app) break;
 
+					puts("========== START busybox_"); puts(app); puts(" ==========\n");
+
 					long pid2 = sc(NR_clone, 0, 0, 0, 0, 0);
 					if (pid2 == 0) {
 						sc(NR_chdir, (long)root, 0, 0, 0, 0);
-						if (is_g) {
-							/* glibc: direct execve */
+						int sh = busybox_tests[i].use_sh;
+						if (!is_g && !sh) {
+							/* musl, no shell needed: use sh -c wrapper */
+							char cmd[256]; char *p = cmd;
+							char *pre = "./busybox ";
+							while (*pre) *p++ = *pre++;
+							const char *a = app; while (*a) *p++ = *a++;
+							const char *b = arg;
+							if (b) { *p++ = ' '; while (*b) *p++ = *b++; }
+							*p = 0;
+							long av[5] = {(long)"busybox", (long)"sh", (long)"-c", (long)cmd, 0};
+							sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+						} else if (sh) {
+							/* use sh -c wrapper for both musl and glibc (redirections etc.) */
+							char cmd[256]; char *p = cmd;
+							char *pre = "./busybox ";
+							while (*pre) *p++ = *pre++;
+							const char *a = app; while (*a) *p++ = *a++;
+							const char *b = arg;
+							if (b) { *p++ = ' '; while (*b) *p++ = *b++; }
+							*p = 0;
+							long av[5] = {(long)"busybox", (long)"sh", (long)"-c", (long)cmd, 0};
+							sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+						} else {
+							/* glibc, no shell: direct execve */
 							if (arg) {
 								long av[4] = {(long)"busybox", (long)app, (long)arg, 0};
 								sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
@@ -253,16 +302,6 @@ void _start(void)
 								long av[3] = {(long)"busybox", (long)app, 0};
 								sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
 							}
-						} else {
-							/* musl: sh -c wrapper works for simple commands */
-							char cmd[256]; char *p = cmd;
-							char *pre = "./busybox ";
-							while (*pre) *p++ = *pre++;
-							const char *a = app; while (*a) *p++ = *a++;
-							if (arg) { *p++ = ' '; const char *b = arg; while (*b) *p++ = *b++; }
-							*p = 0;
-							long av[5] = {(long)"busybox", (long)"sh", (long)"-c", (long)cmd, 0};
-							sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
 						}
 						sc(NR_exit, 1, 0, 0, 0, 0);
 					}
@@ -278,6 +317,7 @@ void _start(void)
 							puts(" success\n");
 						else
 							puts(" fail\n");
+						puts("========== END busybox_"); puts(app); puts(" ==========\n\n");
 					}
 				}
 
