@@ -158,6 +158,18 @@ static const struct {
 	{"free",        0, 1},
 	{"ls",          0, 1},
 	{"sleep",       "1", 1},
+		/* -- file ops -- */
+		{"echo",        "hello",     1},
+		{"cat",         "busybox_cmd.txt", 1},
+		{"head",        "busybox_cmd.txt", 1},
+		{"tail",        "busybox_cmd.txt", 1},
+		{"sort",        "busybox_cmd.txt", 1},
+		{"stat",        "busybox_cmd.txt", 1},
+		{"strings",     "busybox_cmd.txt", 1},
+		{"wc",          "busybox_cmd.txt", 1},
+		{"touch",       "test_bb.txt", 1},
+		{"mkdir",       "bb_test_dir", 1},
+		{"rmdir",       "bb_test_dir", 1},
 	{0, 0, 0},
 };
 
@@ -217,7 +229,7 @@ void _start(void)
 			sc(NR_wait4, pid, (long)&s, 0, 0, 0);
 		}
 
-		/* ---- busybox test ---- */
+		/* ---- busybox test: musl=sh -c wrapper, glibc=direct execve ---- */
 		{
 			char bb[128];
 			scpy(scpy(bb, root), "/busybox");
@@ -244,9 +256,8 @@ void _start(void)
 				if (pid2 == 0) {
 					sc(NR_chdir, (long)root, 0, 0, 0, 0);
 					const char *arg = busybox_tests[i].args;
-					/* glibc: direct execve (sh -c broken), musl: sh -c wrapper */
 					if (is_glibc) {
-						/* execve(bb, {"busybox", applet, arg, 0}) */
+						/* direct execve for glibc: av={"busybox", applet, arg, 0} */
 						if (arg) {
 							long av[4] = {(long)"busybox", (long)app,
 							    (long)arg, 0};
@@ -263,7 +274,9 @@ void _start(void)
 						while (*pre) *p++ = *pre++;
 						const char *a = app;
 						while (*a) *p++ = *a++;
-						if (arg) { *p++ = ' '; const char *b = arg; while (*b) *p++ = *b++; }
+						if (arg) { *p++ = ' ';
+							const char *b = arg;
+							while (*b) *p++ = *b++; }
 						*p = 0;
 						long av[5] = {(long)"busybox", (long)"sh",
 						    (long)"-c", (long)cmd, 0};
