@@ -36,6 +36,7 @@
 #define SYS_getdents64    61
 #define SYS_readv         65
 #define SYS_writev        66
+#define SYS_fstatat       79
 #define SYS_fstat         80
 #define SYS_nanosleep     101
 #define SYS_sched_yield   124

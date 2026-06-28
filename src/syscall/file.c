@@ -24,7 +24,12 @@
 #include <fs/vfs.h>
 #include <fs/fd_table.h>
 #include <fs/file.h>
+#include <fs/namei.h>
+#include <fs/dentry.h>
+#include <fs/inode.h>
+#include <fs/fs_types.h>
 #include <sync/spinlock.h>
+#include <misc/complier.h>
 #include <misc/errno.h>
 #include <misc/string.h>
 #include <ipc/signal.h>
@@ -164,6 +169,41 @@ int64_t sys_fstat(void)
 	fdput(f);
 	return store_data(1, &ks, sizeof(ks)) ? -EFAULT : 0;
 }
+
+int64_t sys_fstatat(void)
+{
+	char path[256];
+	if (fetch_str(path, 1, sizeof(path)) < 0)
+		return -EFAULT;
+
+	struct dentry *d = vfs_path_lookup(NULL, path, LOOKUP_FOLLOW);
+	if (IS_ERR(d))
+		return PTR_ERR(d);
+	if (!d->d_inode) {
+		dentry_put(d);
+		return -ENOENT;
+	}
+
+	struct kstat ks;
+	memset(&ks, 0, sizeof(ks));
+	ks.st_dev = 0;
+	ks.st_ino = d->d_inode->i_ino;
+	ks.st_mode = d->d_inode->i_mode;
+	ks.st_nlink = d->d_inode->i_nlink;
+	ks.st_uid = d->d_inode->i_uid;
+	ks.st_gid = d->d_inode->i_gid;
+	ks.st_rdev = d->d_inode->i_rdev;
+	ks.st_size = d->d_inode->i_size;
+	ks.st_blksize = 4096;
+	ks.st_blocks = d->d_inode->i_blocks;
+	ks.st_atime_sec = d->d_inode->i_atime;
+	ks.st_mtime_sec = d->d_inode->i_mtime;
+	ks.st_ctime_sec = d->d_inode->i_ctime;
+
+	dentry_put(d);
+	return store_data(2, &ks, sizeof(ks)) ? -EFAULT : 0;
+}
+
 int64_t sys_getdents64(void)
 {
 	struct file *f;

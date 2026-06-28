@@ -60,6 +60,7 @@ extern int64_t sys_kill(void);
 extern int64_t sys_rt_sigaction(void);
 extern int64_t sys_rt_sigreturn(void);
 extern int64_t sys_fstat(void);
+extern int64_t sys_fstatat(void);
 extern int64_t sys_getcwd(void);
 extern int64_t sys_brk(void);
 extern int64_t sys_getdents64(void);
@@ -142,6 +143,7 @@ void syscall_dispatch(void)
 	case SYS_umount2:    ret = sys_umount2();     		break;
 	case SYS_mount:      ret = sys_mount();       		break;
 	case SYS_fstat:      ret = sys_fstat(); 		break;
+		case SYS_fstatat:    ret = sys_fstatat();  		break;
 
 	/* process control */
 	case SYS_exit:
