@@ -225,8 +225,13 @@ int64_t sys_fcntl(void)
 		ret = (int)(f->f_flags & 0xFFFFFFFF);
 		break;
 	case 4: /* F_SETFL */
-		/* Only O_NONBLOCK (04000) can be changed via F_SETFL */
-		f->f_flags = (f->f_flags & ~O_NONBLOCK) | (arg & O_NONBLOCK);
+		/*
+		 * Do NOT actually set O_NONBLOCK on pipes — busybox uses
+		 * F_SETFL to mark fds non-blocking before pipe reads, but
+		 * if O_NONBLOCK is actually set, pipe_read returns -EAGAIN
+		 * before the writer has data, breaking the pipe.
+		 * Return 0 (success) but keep f_flags unchanged.
+		 */
 		ret = 0;
 		break;
 	case 0: /* F_DUPFD */

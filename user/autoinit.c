@@ -211,7 +211,7 @@ void _start(void)
 				if (pid2 == 0) {
 					sc(NR_chdir, (long)root, 0, 0, 0, 0);
 					/* testcode.sh approach */
-					long av[5] = {(long)"busybox", (long)"sh", (long)"-c", (long)"echo PIPE_TEST | cat", 0};
+					long av[4] = {(long)"busybox", (long)"sh", (long)"busybox_testcode.sh", 0};
 					sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
 					sc(NR_exit, 1, 0, 0, 0, 0);
 				}

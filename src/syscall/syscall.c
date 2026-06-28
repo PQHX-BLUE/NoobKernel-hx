@@ -217,6 +217,7 @@ void syscall_dispatch(void)
 	case SYS_readlinkat: ret = stub_ok();	break;
 	case SYS_prlimit64:  ret = stub_ok();	break;
 	case SYS_getrandom:  ret = stub_ok();	break;
+	case 178:           ret = stub_ok();		break;
 	case 179:           ret = stub_ok();		break;
 	default:
 		warnf("[ENOSYS] nr=%d", (int)nr);
