@@ -112,3 +112,4 @@ int copyin(pagetable_t pagetable, void *dst, uintptr_t srcva, size_t len);
 int copyout(pagetable_t pagetable, uintptr_t dstva, const void *src,
 	    size_t len);
 int copyinstr(pagetable_t pagetable, char *dst, uintptr_t srcva, size_t max);
+#define SYS_sysinfo      116

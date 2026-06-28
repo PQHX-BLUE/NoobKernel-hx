@@ -208,6 +208,8 @@ void syscall_dispatch(void)
 	case SYS_setsid:  ret = 0; break;
 	case SYS_umask:   ret = 0; break;
 	case SYS_clock_gettime: ret = stub_ok(); break;
+	case SYS_sysinfo:    ret = stub_ok();		break;
+	case 179:           ret = stub_ok();		break;
 	default:
 		ret = -ENOSYS;
 		break;
