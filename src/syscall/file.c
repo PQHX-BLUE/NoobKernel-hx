@@ -204,6 +204,54 @@ int64_t sys_fstatat(void)
 	return store_data(2, &ks, sizeof(ks)) ? -EFAULT : 0;
 }
 
+/*
+ * fcntl - manipulate file descriptor.
+ * Only F_GETFL (3) and F_SETFL (4) are implemented for pipe O_NONBLOCK.
+ * Other commands return 0 (safe no-op for busybox compatibility).
+ */
+int64_t sys_fcntl(void)
+{
+	int fd = arg_int(0);
+	int cmd = arg_int(1);
+	int arg = arg_int(2);
+
+	struct file *f = fd_get(thiscpu()->proc->fd_table, fd);
+	if (!f)
+		return -EBADF;
+
+	int ret = 0;
+	switch (cmd) {
+	case 3: /* F_GETFL */
+		ret = (int)(f->f_flags & 0xFFFFFFFF);
+		break;
+	case 4: /* F_SETFL */
+		/* Only O_NONBLOCK (04000) can be changed via F_SETFL */
+		f->f_flags = (f->f_flags & ~O_NONBLOCK) | (arg & O_NONBLOCK);
+		ret = 0;
+		break;
+	case 0: /* F_DUPFD */
+	case 1: /* F_GETFD */
+	case 2: /* F_SETFD */
+	default:
+		/* safe no-op for compatibility */
+		ret = 0;
+		break;
+	}
+
+	file_put(f);
+	return ret;
+}
+
+/*
+ * faccessat - check file accessibility.
+ * Simple implementation: always return 0 (access granted).
+ * There's no real permission model in this kernel.
+ */
+int64_t sys_faccessat(void)
+{
+	return 0;
+}
+
 int64_t sys_getdents64(void)
 {
 	struct file *f;

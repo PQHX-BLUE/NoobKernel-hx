@@ -61,6 +61,8 @@ extern int64_t sys_rt_sigaction(void);
 extern int64_t sys_rt_sigreturn(void);
 extern int64_t sys_fstat(void);
 extern int64_t sys_fstatat(void);
+extern int64_t sys_fcntl(void);
+extern int64_t sys_faccessat(void);
 extern int64_t sys_getcwd(void);
 extern int64_t sys_brk(void);
 extern int64_t sys_getdents64(void);
@@ -138,11 +140,12 @@ void syscall_dispatch(void)
 	case SYS_mkdirat:    ret = sys_mkdirat();     		break;
 	case SYS_unlinkat:   ret = sys_unlinkat();    		break;
 	case SYS_linkat:     ret = stub_enosys(); 		break;
-	case SYS_fcntl:      ret = stub_ok();     		break;
+	case SYS_fcntl:      ret = sys_fcntl();     		break;
 	case SYS_ioctl:      ret = stub_ok();     		break;
 	case SYS_umount2:    ret = sys_umount2();     		break;
 	case SYS_mount:      ret = sys_mount();       		break;
 	case SYS_fstat:      ret = sys_fstat(); 		break;
+	case SYS_faccessat:  ret = sys_faccessat();		break;
 		case SYS_fstatat:    ret = sys_fstatat();  		break;
 
 	/* process control */
@@ -211,8 +214,12 @@ void syscall_dispatch(void)
 	case SYS_umask:   ret = 0; break;
 	case SYS_clock_gettime: ret = stub_ok(); break;
 	case SYS_sysinfo:    ret = stub_ok();		break;
+	case SYS_readlinkat: ret = stub_ok();	break;
+	case SYS_prlimit64:  ret = stub_ok();	break;
+	case SYS_getrandom:  ret = stub_ok();	break;
 	case 179:           ret = stub_ok();		break;
 	default:
+		warnf("[ENOSYS] nr=%d", (int)nr);
 		ret = -ENOSYS;
 		break;
 	}

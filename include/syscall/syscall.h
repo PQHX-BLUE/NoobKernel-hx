@@ -32,7 +32,9 @@
 #define SYS_linkat        37
 #define SYS_umount2       39
 #define SYS_mount         40
+#define SYS_faccessat     48
 #define SYS_chdir         49
+#define SYS_readlinkat    78
 #define SYS_getdents64    61
 #define SYS_readv         65
 #define SYS_writev        66
@@ -114,3 +116,5 @@ int copyout(pagetable_t pagetable, uintptr_t dstva, const void *src,
 	    size_t len);
 int copyinstr(pagetable_t pagetable, char *dst, uintptr_t srcva, size_t max);
 #define SYS_sysinfo      116
+#define SYS_prlimit64     261
+#define SYS_getrandom     278
