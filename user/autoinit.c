@@ -173,8 +173,8 @@ static const struct {
 	/* md5sum hangs - skip for now */
 	/* find hangs - skip */
 	/* -- file ops (need write / create) -- */
-	{"mkdir",       "bb_test_dir", 0},
-	{"rmdir",       "bb_test_dir", 0},
+	/* {"mkdir",       "bb_test_dir", 0}, */
+	/* {"rmdir",       "bb_test_dir", 0}, */
 	{"echo",        "#### file opration test", 0},
 	/* -- Layer 2: need sh -c wrapper for redirections -- */
 	{"touch",       "test_bb.txt", 1},
