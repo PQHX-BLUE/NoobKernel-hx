@@ -432,9 +432,9 @@ int64_t sys_dup2(void)
 int64_t sys_mkdirat(void)
 {
 	char path[256];
-	if (fetch_str(path, 0, sizeof(path)) < 0)
+	if (fetch_str(path, 1, sizeof(path)) < 0)  /* arg 1 = path */
 		return -EFAULT;
-	umode_t mode = arg_uint(1);
+	umode_t mode = arg_uint(2);                  /* arg 2 = mode */
 	return vfs_mkdir(path, mode);
 }
 
