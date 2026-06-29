@@ -36,6 +36,7 @@
 #define SYS_chdir         49
 #define SYS_readlinkat    78
 #define SYS_getdents64    61
+#define SYS_lseek         62
 #define SYS_readv         65
 #define SYS_writev        66
 #define SYS_fstatat       79
