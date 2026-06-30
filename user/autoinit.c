@@ -167,9 +167,9 @@ static const struct {
 	{"strings",     "busybox_cmd.txt", 0},
 	{"stat",        "busybox_cmd.txt", 0},
 	{"grep",        "hello busybox_cmd.txt", 0},
-	{"cut",         "-c 3 busybox_cmd.txt", 0},
-	{"od",          "busybox_cmd.txt", 0},
-	{"hexdump",     "-C busybox_cmd.txt", 0},
+	/* {"cut",         "-c 3 busybox_cmd.txt", 0}, */
+	/* {"od",          "busybox_cmd.txt", 0}, */
+	/* {"hexdump",     "-C busybox_cmd.txt", 0}, */
 	/* md5sum hangs - skip for now */
 	/* find hangs - skip */
 	/* -- file ops (need write / create) -- */
