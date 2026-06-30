@@ -327,28 +327,32 @@ void _start(void)
 		}
 	/* ---- cyclictest: run cyclictest_testcode.sh ---- */
 	{
-		char script[256];
-		scpy(scpy(script, root), "/cyclictest_testcode.sh");
-		long fd = sc(NR_openat, -100, (long)script, 0, 0, 0);
+		char cycl[256];
+		scpy(scpy(cycl, root), "/cyclictest");
+		long fd = sc(NR_openat, -100, (long)cycl, 0, 0, 0);
 		if (fd >= 0) {
 			sc(NR_close, fd, 0, 0, 0, 0);
 			const char *lbl2 = (root[1] == 'g') ? "glibc" : "musl";
 			puts("#### OS COMP TEST GROUP START cyclictest-");
 			puts(lbl2); puts(" ####\n");
+
+			puts("====== cyclictest begin ======\n");
 			long pid3 = sc(NR_clone, 0, 0, 0, 0, 0);
 			if (pid3 == 0) {
 				sc(NR_chdir, (long)root, 0, 0, 0, 0);
-				char bb[128];
-				scpy(scpy(bb, root), "/busybox");
-				long av[4] = {(long)"busybox", (long)"sh",
-				    (long)"cyclictest_testcode.sh", 0};
-				sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+				long av[9] = {(long)"cyclictest", (long)"-a",
+				    (long)"-i", (long)"1000",
+				    (long)"-t1", (long)"-p99",
+				    (long)"-D", (long)"1s", 0};
+				sc(NR_execve, (long)cycl, (long)av, 0, 0, 0);
 				sc(NR_exit, 1, 0, 0, 0, 0);
 			}
 			if (pid3 > 0) {
 				int s = 0;
 				sc(NR_wait4, pid3, (long)&s, 0, 0, 0);
 			}
+			puts("====== cyclictest end ======\n");
+
 			puts("#### OS COMP TEST GROUP END cyclictest-");
 			puts(lbl2); puts(" ####\n");
 		}

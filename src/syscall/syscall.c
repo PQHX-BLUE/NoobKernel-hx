@@ -217,6 +217,14 @@ void syscall_dispatch(void)
 	case SYS_readlinkat: ret = stub_ok();	break;
 	case SYS_prlimit64:  ret = stub_ok();	break;
 	case SYS_getrandom:  ret = stub_ok();	break;
+		case 236:            ret = stub_ok();		break;
+		case 104:            ret = stub_ok();		break;
+		case 107:            ret = stub_ok();		break;
+		case 108:            ret = stub_ok();		break;
+		case 109:            ret = stub_ok();		break;
+		case 122:            ret = stub_ok();		break;
+		case 123:            ret = stub_ok();		break;
+		case 186:            ret = stub_ok();		break;
 		case 67:             ret = stub_ok();		break;
 		case 88:             ret = stub_ok();		break;
 		case 103:            ret = stub_ok();		break;
