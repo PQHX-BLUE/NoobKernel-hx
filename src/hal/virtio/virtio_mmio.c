@@ -237,6 +237,8 @@ int virtio_setup_vq(struct virtio_device *dev, u32 vq_idx, u16 num,
 		mb();
 		virtio_write_reg(dev, 0x040, (u32)(desc_pa >> 12));
 		mb();
+		virtio_write_reg(dev, VIRTIO_REG_QUEUE_READY, 1);
+		mb();
 		infof("virtio_setup_vq: legacy pgsz=%x align=%x PFN=%x",
 		      PAGE_SIZE, VRING_ALIGN, (u32)(desc_pa >> 12));
 	}
