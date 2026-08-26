@@ -105,6 +105,10 @@ static int64_t sys_uname(void)
 
 /* ── stub implementations (return -ENOSYS until implemented) ── */
 
+extern int64_t sys_sched_setaffinity(void);
+extern int64_t sys_sched_getparam(void);
+extern int64_t sys_sched_setscheduler(void);
+extern int64_t sys_sched_getaffinity(void);
 static int64_t stub_enosys(void)  { return -ENOSYS; }
 static int64_t stub_ok(void)      { return 0; }
 
@@ -215,6 +219,8 @@ void syscall_dispatch(void)
 	case SYS_clock_gettime: ret = stub_ok(); break;
 	case SYS_sysinfo:    ret = stub_ok();		break;
 	case SYS_readlinkat: ret = stub_ok();	break;
+		case 121:            ret = sys_sched_setscheduler();	break;
+		case 120:            ret = sys_sched_getparam();	break;
 	case SYS_prlimit64:  ret = stub_ok();	break;
 	case SYS_getrandom:  ret = stub_ok();	break;
 		case 236:            ret = stub_ok();		break;
@@ -222,8 +228,8 @@ void syscall_dispatch(void)
 		case 107:            ret = stub_ok();		break;
 		case 108:            ret = stub_ok();		break;
 		case 109:            ret = stub_ok();		break;
-		case 122:            ret = stub_ok();		break;
-		case 123:            ret = stub_ok();		break;
+		case 122:            ret = sys_sched_setaffinity();	break;
+		case 123:            ret = sys_sched_getaffinity();	break;
 		case 186:            ret = stub_ok();		break;
 		case 67:             ret = stub_ok();		break;
 		case 88:             ret = stub_ok();		break;

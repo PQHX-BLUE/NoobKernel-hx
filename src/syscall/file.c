@@ -257,6 +257,50 @@ int64_t sys_faccessat(void)
 	return 0;
 }
 
+/*
+ * sched_setaffinity - set CPU affinity mask.
+ * Single-hart kernel: only CPU 0 exists. Accept any mask that includes CPU 0.
+ */
+int64_t sys_sched_setaffinity(void)
+{
+	return 0;  /* single CPU, always OK */
+}
+
+/*
+ * sched_getaffinity - get CPU affinity mask.
+ * Single-hart kernel: return mask with only CPU 0 set.
+ */
+int64_t sys_sched_getaffinity(void)
+{
+	unsigned long mask = 1;  /* CPU 0 only */
+	uintptr_t uaddr = arg_ptr(2);
+	size_t len = arg_size(3);
+	if (uaddr && len > 0) {
+		size_t cp = len < sizeof(mask) ? len : sizeof(mask);
+		if (copyout(thiscpu()->proc->pagetable, uaddr, &mask, cp))
+			return -EFAULT;
+		return cp;
+	}
+	return sizeof(mask);
+}
+
+int64_t sys_sched_getparam(void)
+{
+	/* single CPU: priority is always 0 in SCHED_OTHER */
+	uintptr_t uaddr = arg_ptr(1);
+	if (uaddr) {
+		int prio = 0;
+		if (copyout(thiscpu()->proc->pagetable, uaddr, &prio, sizeof(prio)))
+			return -EFAULT;
+	}
+	return 0;
+}
+
+int64_t sys_sched_setscheduler(void)
+{
+	return 0;  /* accept any scheduling policy/priority on single CPU */
+}
+
 int64_t sys_getdents64(void)
 {
 	struct file *f;

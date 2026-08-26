@@ -666,10 +666,17 @@ int64_t sys_execve(void)
 	uintptr_t interp_base = 0;
 	if (info.has_interp) {
 		/* interpreter paths are always absolute */
-			/* remap to /glibc/lib/ (only place ld.so exists on disk) */
+			/* remap based on executable prefix:
+			 *   /musl/   -> /musl/lib/libc.so
+			 *   /glibc/  -> /glibc/lib/ld-linux-riscv64-lp64d.so.1
+			 */
 			const char *interp_path = info.interp_path;
-			if (strcmp(interp_path, "/lib/ld-linux-riscv64-lp64d.so.1") == 0)
-				interp_path = "/glibc/lib/ld-linux-riscv64-lp64d.so.1";
+			if (strcmp(interp_path, "/lib/ld-linux-riscv64-lp64d.so.1") == 0) {
+				if (strncmp(path, "/musl/", 6) == 0)
+					interp_path = "/musl/lib/libc.so";
+				else
+					interp_path = "/glibc/lib/ld-linux-riscv64-lp64d.so.1";
+			}
 			struct file *ifile = vfs_open(interp_path, 0);
 		if (ifile && (unsigned long)ifile < (unsigned long)-MAX_ERRNO) {
 			struct elf_info iinfo;
@@ -708,6 +715,7 @@ int64_t sys_execve(void)
 	p->tf->sp = sp;
 	p->tf->a0 = argc;
 	p->tf->a1 = sp + 8;	/* argv pointer = word after argc on stack */
+	p->tf->tp = 0;		/* user tp: set by CRT / DSO loader on startup */
 
 	/* ── 10. create VMA entries for new image ── */
 	if (info.max_va > info.min_va) {

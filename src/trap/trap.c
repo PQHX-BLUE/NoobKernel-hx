@@ -166,8 +166,6 @@ void usertrap(void)
 			**/
 			break;
 		case IllegalInstruction:
-			warnf("usertrap: user illegal instruction pid=%d at %p",
-			       p->pid, p->tf->epc);
 			p->sig_pending |= (1ULL << SIGILL);
 			usertrapret();
 			return;

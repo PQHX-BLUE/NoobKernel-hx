@@ -51,7 +51,10 @@ static void run(const char *path)
 		int s=0;
 		long w=sc(NR_wait4,-1,(long)&s,0,0,0);
 		if (w<0){puts("ECHILD ");}
-		puts("[OK]\n");
+		if (s == 0)
+			puts("[OK]\n");
+		else
+			puts("[FAIL]\n");
 	}
 	if (pid<0){puts("CLONE_ERR ");}
 }
@@ -283,20 +286,57 @@ void _start(void)
 							long av[5] = {(long)"busybox", (long)"sh", (long)"-c", (long)cmd, 0};
 							sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
 						} else if (sh) {
-							/* use sh -c wrapper for both musl and glibc (redirections etc.) */
-							char cmd[256]; char *p = cmd;
-							char *pre = "./busybox ";
-							while (*pre) *p++ = *pre++;
-							const char *a = app; while (*a) *p++ = *a++;
-							const char *b = arg;
-							if (b) { *p++ = ' '; while (*b) *p++ = *b++; }
-							*p = 0;
-							long av[5] = {(long)"busybox", (long)"sh", (long)"-c", (long)cmd, 0};
-							sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+							/* glibc: direct execve with split args (skip broken sh -c) */
+							if (arg) {
+								long av[6];
+								int n = 2;
+								av[0] = (long)"busybox";
+								av[1] = (long)app;
+								char tmp[128];
+								char *o = tmp;
+								const char *s = arg;
+								while (*s && (o - tmp) < 127)
+									*o++ = *s++;
+								*o = 0;
+								char *t = tmp;
+								while (n < 5) {
+									while (*t == ' ') t++;
+									if (!*t) break;
+									av[n++] = (long)t;
+									while (*t && *t != ' ') t++;
+									if (!*t) break;
+									*t++ = 0;
+								}
+								av[n] = 0;
+								sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+							} else {
+								long av[3] = {(long)"busybox", (long)app, 0};
+								sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
+							}
 						} else {
 							/* glibc, no shell: direct execve */
 							if (arg) {
-								long av[4] = {(long)"busybox", (long)app, (long)arg, 0};
+								/* split arg by spaces into up to 3 tokens */
+								long av[6];
+								int n = 2; /* busybox + app */
+								av[0] = (long)"busybox";
+								av[1] = (long)app;
+								char tmp[128];
+								char *o = tmp;
+								const char *s = arg;
+								while (*s && (o - tmp) < 127)
+									*o++ = *s++;
+								*o = 0;
+								char *t = tmp;
+								while (n < 5) {
+									while (*t == ' ') t++;
+									if (!*t) break;
+									av[n++] = (long)t;
+									while (*t && *t != ' ') t++;
+									if (!*t) break;
+									*t++ = 0;
+								}
+								av[n] = 0;
 								sc(NR_execve, (long)bb, (long)av, 0, 0, 0);
 							} else {
 								long av[3] = {(long)"busybox", (long)app, 0};

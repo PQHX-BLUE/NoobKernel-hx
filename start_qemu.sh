@@ -22,13 +22,14 @@ QEMU_CMD="qemu-system-riscv64 \
     -kernel ${KERNEL} \
     -bios default \
     -no-reboot \
-     \
     -drive file=sdcard-rv.img,if=none,format=raw,id=x0 \
-    -global virtio-mmio.force-legacy=false \
     -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 \
     -device virtio-net-device,netdev=net \
     -netdev user,id=net \
     -rtc base=utc"
+
+# Note: removed -global virtio-mmio.force-legacy=false to match
+#       the Docker evaluation environment (os-contest:20260510)
 
 if [ "$GDB" = "1" ]; then
     QEMU_CMD="$QEMU_CMD -s -S"
